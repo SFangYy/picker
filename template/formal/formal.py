@@ -173,14 +173,16 @@ class Formal:
             constraints.append(row)
         return constraints
 
-    def check(self, name, predicate=None, *, depth, initial=None, assume=None, prove=False, timeout_ms=None, prefix=()):
+    def check(self, name, predicate=None, *, depth, initial=None, assume=None, prove=False,
+              timeout_ms=None, prefix=(), on_counterexample=None):
         """Check all edges through depth, optionally followed by k-induction.
 
         initial(pre) constrains only the first sample. assume(pre) applies to
         every permitted input sample. predicate(pre, post) describes one edge.
         A bounded prefix may set concrete inputs at "inputs" (pre-edge) and
         "between" (low clock before edges 2 and later). Other inputs stay symbolic.
-        timeout_ms limits each solver query individually.
+        timeout_ms limits each solver query individually. on_counterexample, if
+        supplied, receives the reachable failure and the exact Z3 model that produced it.
         """
         if predicate is None:
             predicate = name
@@ -216,7 +218,11 @@ class Formal:
             if violation == z3.unknown:
                 return result("unknown", edge, reason=base.solver.reason_unknown())
             if violation == z3.sat:
-                return result("fail", edge, trace=self._trace(base, edge, base.solver.model()))
+                model = base.solver.model()
+                failure = result("fail", edge, trace=self._trace(base, edge, model))
+                if on_counterexample is not None:
+                    on_counterexample(failure, model)
+                return failure
         if not prove:
             return result("bounded_pass", depth)
 

@@ -5,16 +5,21 @@ import json
 from pathlib import Path
 
 import pytest
+import z3
 
 from .failure_report import assertion_report
+
 from .formal import Formal
 from .python_checks import edge_checks
+from .register_history import explain_reads, model_samples
 from .scenario import Scenario
+from .simulation_history import pytest_runtest_call, pytest_runtest_makereport, write_history
 
 _FORMAL_DUT = object()
 
 
 def pytest_addoption(parser):
+    parser.addoption("--picker-history", action="store_true", help="trace failed Python checks to register writes")
     parser.addini("picker_formal_depth", "edge bound and induction depth for formal tests", default="6")
     parser.addini("picker_reset", "reset input name and active level, for example 'rst 1'", type="args")
 
@@ -76,8 +81,24 @@ def pytest_pyfunc_call(pyfuncitem):
         raise pytest.UsageError("picker_formal_depth must be a positive integer")
     failures = []
     for kind, predicate in edge_checks(pyfuncitem.obj, formal.design["ports"], dut_test=True):
+        history = []
+
+        def collect_history(failure, model):
+            row = failure.trace[-1]
+            reads = [(pin, failure.depth, row["after"][pin]) for pin in predicate.ports if pin in row["after"]]
+            history.append(dict(event="checkpoint", backend="z3", location=predicate.location,
+                                expression=predicate.expression, step=failure.depth))
+            if reads:
+                try:
+                    top = formal.design["top"]
+                    samples = model_samples(formal.model, top, model)
+                    history.extend(explain_reads(Path(__file__).parent, top, failure.clock, samples, failure.depth, reads))
+                except (ValueError, z3.Z3Exception) as exc:
+                    history.append(dict(event="unresolved", reason=str(exc)))
+
         if kind == "assert":
-            result = formal.check(predicate, depth=depth, initial=initial, prove=True)
+            callback = collect_history if pyfuncitem.config.getoption("picker_history") else None
+            result = formal.check(predicate, depth=depth, initial=initial, prove=True, on_counterexample=callback)
         else:
             result = formal.cover(predicate, depth=depth, initial=initial)
         pyfuncitem.user_properties.append(("picker", f"{kind} {result.name}: {result.status}"))
@@ -89,6 +110,10 @@ def pytest_pyfunc_call(pyfuncitem):
             witness.write_text(result.to_json())
             report = assertion_report(result, predicate, formal.design, Path(__file__).parent)
             log = folder / (stem + ".log")
+            if history:
+                path = folder / (stem + "-history.jsonl")
+                write_history(path, history)
+                report += f"\nRegister history: {path}"
             log.write_text(report + "\n")
             failures.append(f"{report}\nFailure log: {log}\nReplay JSON: {witness}")
         elif result.status not in {"proved", "covered"}:

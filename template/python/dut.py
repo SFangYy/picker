@@ -49,6 +49,9 @@ class DUT{{__TOP_MODULE_NAME__}}(object):
         self.xclock.Add(self.xport)
         self.event = self.xclock.getEvent()
         self.internal_signals = {}
+        self._picker_waveform = None
+        self._picker_clocks = []
+        self._picker_continuous_wave = False
         self._picker_arrays = {}
         self._picker_views = {}
         {% if __HAS_VPI_VIEWS__ %}
@@ -62,7 +65,7 @@ class DUT{{__TOP_MODULE_NAME__}}(object):
 
         # set output files
         if kwargs.get("waveform_filename"):
-            self.dut.SetWaveform(kwargs.get("waveform_filename"))
+            self.SetWaveform(kwargs.get("waveform_filename"))
         if kwargs.get("coverage_filename"):
             self.dut.SetCoverage(kwargs.get("coverage_filename"))
 
@@ -89,6 +92,7 @@ class DUT{{__TOP_MODULE_NAME__}}(object):
     ################################
     def InitClock(self, name: str):
         self.xclock.Add(self.xport[name])
+        self._picker_clocks.append(name)
 
     def Step(self, i:int = 1):
         self.xclock.Step(i)
@@ -103,6 +107,7 @@ class DUT{{__TOP_MODULE_NAME__}}(object):
         return self.dut.ResumeWaveformDump()
 
     def PauseWaveformDump(self):
+        self._picker_continuous_wave = False
         return self.dut.PauseWaveformDump()
 
     def WaveformPaused(self) -> int:
@@ -116,7 +121,10 @@ class DUT{{__TOP_MODULE_NAME__}}(object):
         return self.xclock
 
     def SetWaveform(self, filename: str):
+        from pathlib import Path
         self.dut.SetWaveform(filename)
+        self._picker_waveform = Path(filename).resolve()
+        self._picker_continuous_wave = (self.xclock.clk == 0)
 
     def GetWaveFormat(self) -> str:
         """
