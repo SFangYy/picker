@@ -21,8 +21,8 @@ class Result:
 
     def replay(self, dut):
         """Drive a fresh Picker DUT and return its observed edge samples."""
-        if self.status != "fail":
-            raise ValueError("replay requires a reachable counterexample")
+        if self.status not in ("fail", "covered") or not self.trace:
+            raise ValueError("replay requires a formal counterexample or cover witness")
         clock = dut.xport[self.clock]
         clock.AsImmWrite()
         for name in self.trace[0]["inputs"]:

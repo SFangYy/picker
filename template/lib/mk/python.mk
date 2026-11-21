@@ -7,5 +7,5 @@ default:
 	@cp python/dut.i ${TARGET}/dut.i
 	@cp python/dut.py ${TARGET}/__init__.py
 {% if __HAS_FORMAL__ %}	@python3 python/formal/build_formal.py "${PROJECT}" "${TARGET}"
-	@cp python/formal/formal.py "${TARGET}/formal.py"
+	@cp python/formal/formal.py python/formal/scenario.py python/formal/pytest_plugin.py "${TARGET}/"
 {% endif %}	@cd ${TARGET} && make
