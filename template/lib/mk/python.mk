@@ -8,4 +8,5 @@ default:
 	@cp python/dut.py ${TARGET}/__init__.py
 {% if __HAS_FORMAL__ %}	@python3 python/formal/build_formal.py "${PROJECT}" "${TARGET}"
 	@cp python/formal/formal.py python/formal/scenario.py python/formal/pytest_plugin.py "${TARGET}/"
+{% else if __HAS_SVA__ %}	@python3 python/formal/build_formal.py "${PROJECT}" "${TARGET}" --sva
 {% endif %}	@cd ${TARGET} && make

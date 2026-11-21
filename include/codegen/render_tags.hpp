@@ -104,6 +104,9 @@ namespace picker::codegen::tags {
     X(example, "__EXAMPLE__", build, onoff, template_tag, \
       "Generate and run the language example after building.", \
       "构建后生成并运行目标语言示例。") \
+    X(has_sva, "__HAS_SVA__", feature, boolean, template_tag, \
+      "Package SBY tasks for a bound SystemVerilog checker.", \
+      "导出 SVA 检查器的 SBY 任务。") \
     X(has_formal, "__HAS_FORMAL__", feature, boolean, template_tag, \
       "Package the Yosys formal model.", \
       "导出 Yosys 形式化模型。") \

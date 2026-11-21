@@ -57,11 +57,11 @@ def describe(module):
             for name, p in ports.items() if name != clock}}
 
 
-def build(top, target):
+def build(top, target, *, sva=False):
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", top):
         raise ValueError("formal requires a simple top-level module name")
     yosys = shutil.which("yosys") or shutil.which("yowasp-yosys")
-    if not yosys:
+    if not yosys and not sva:
         raise SystemExit("install yosys or yowasp-yosys to use picker export --formal")
     with tempfile.TemporaryDirectory(dir=".") as work:
         work = Path(work)
@@ -69,6 +69,13 @@ def build(top, target):
             subprocess.run(["verilator", "-E", "-P", "--top-module", top,
                             *shlex.split(os.environ.get("SIMULATOR_FLAGS", "")),
                             "-f", "filelist.f"], stdout=source, check=True)
+        if sva:
+            out = target / "sva"
+            out.mkdir(exist_ok=True)
+            shutil.copyfile(work / "design.sv", out / "design.sv")
+            recipe = Path(__file__).with_name("properties.sby").read_text()
+            (out / "properties.sby").write_text(recipe.replace("@TOP@", top))
+            return
         script = (f"read_verilog -sv design.sv; hierarchy -check -top {top}; "
                   f"prep -flatten -top {top}; check -assert; write_json design.json")
         subprocess.run([yosys, "-Qq", "-p", script], cwd=work, check=True)
@@ -85,4 +92,4 @@ def build(top, target):
 
 
 if __name__ == "__main__":
-    build(sys.argv[1], Path(sys.argv[2]))
+    build(sys.argv[1], Path(sys.argv[2]), sva="--sva" in sys.argv[3:])

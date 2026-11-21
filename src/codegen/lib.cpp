@@ -560,6 +560,7 @@ namespace picker { namespace codegen {
         data[tags::vcs_clock_period_low]  = vcs_clock_period_l;
         data[tags::verbose]               = opts.verbose ? "ON" : "OFF";
         data[tags::example]               = opts.example ? "ON" : "OFF";
+        data[tags::has_sva]               = !opts.sva.empty();
         data[tags::has_formal]            = opts.formal;
         data[tags::checkpoints]           = opts.checkpoints ? "ON" : "OFF";
         data[tags::verdi_mode]            = opts.verdi_mode;

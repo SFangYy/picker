@@ -1,0 +1,16 @@
+[tasks]
+prove
+cover
+[options]
+prove: mode prove
+cover: mode cover
+depth 12
+[engines]
+smtbmc z3
+[script]
+read_slang -j 1 --top @TOP@ design.sv
+prep -top @TOP@ -flatten
+prove: select -assert-any t:$check r:FLAVOR=assert %i
+cover: select -assert-any t:$check r:FLAVOR=cover %i
+[files]
+design.sv
