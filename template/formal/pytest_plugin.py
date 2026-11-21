@@ -1,23 +1,37 @@
 """Load with pytest -p <DUT package>.pytest_plugin."""
 from importlib import import_module
+import inspect
 import json
 from pathlib import Path
 
 import pytest
 
+from .formal import Formal
+from .python_checks import edge_checks
 from .scenario import Scenario
+
+_FORMAL_DUT = object()
 
 
 def pytest_addoption(parser):
+    parser.addini("picker_formal_depth", "edge bound and induction depth for formal tests", default="6")
     parser.addini("picker_reset", "reset input name and active level, for example 'rst 1'", type="args")
 
 
 def pytest_configure(config):
+    config.addinivalue_line("markers", "formal: prove Python assertions and reach cover goals on the DUT model")
     config.addinivalue_line("markers", "picker(modes): run this clocked scenario in sim and/or formal")
 
 
 def pytest_generate_tests(metafunc):
     marker = metafunc.definition.get_closest_marker("picker")
+    if metafunc.definition.get_closest_marker("formal") and "dut" in inspect.signature(metafunc.function).parameters:
+        if marker is not None:
+            raise pytest.UsageError("select either the formal property runner or picker scenario modes")
+        # Direct parametrization shadows any native dut fixture, including one
+        # imported from an existing UCAgent API module. Never construct it here.
+        metafunc.parametrize("dut", [_FORMAL_DUT], ids=["formal"])
+        return
     if marker is None:
         return
     modes = marker.kwargs.get("modes", ["sim", "formal"])
@@ -28,19 +42,56 @@ def pytest_generate_tests(metafunc):
     metafunc.parametrize("dut", modes, indirect=True)
 
 
+def _reset(config, design):
+    configured = config.getini("picker_reset")
+    if configured:
+        if len(configured) != 2 or configured[1] not in ("0", "1"):
+            raise pytest.UsageError("picker_reset expects a pin name and 0 or 1")
+        name, active = configured[0], int(configured[1])
+        port = design["ports"].get(name)
+        if not port or port["direction"] != "input" or port["width"] != 1:
+            raise pytest.UsageError("picker_reset must name a one-bit input")
+        if design["reset_idle"].get(name) == active:
+            raise pytest.UsageError("picker_reset contradicts the RTL reset polarity")
+        return name, active
+    if len(design["reset_idle"]) == 1:
+        name, idle = next(iter(design["reset_idle"].items()))
+        return name, 1 - idle
+    return None
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_pyfunc_call(pyfuncitem):
+    if pyfuncitem.funcargs.get("dut") is not _FORMAL_DUT:
+        return None
+    formal = Formal()
+    reset = _reset(pyfuncitem.config, formal.design)
+    initial = (lambda pins: pins[reset[0]] == reset[1]) if reset else None
+    try:
+        depth = int(pyfuncitem.config.getini("picker_formal_depth"))
+    except ValueError:
+        raise pytest.UsageError("picker_formal_depth must be a positive integer") from None
+    if depth < 1:
+        raise pytest.UsageError("picker_formal_depth must be a positive integer")
+    failures = []
+    for kind, predicate in edge_checks(pyfuncitem.obj, formal.design["ports"], dut_test=True):
+        if kind == "assert":
+            result = formal.check(predicate, depth=depth, initial=initial, prove=True)
+        else:
+            result = formal.cover(predicate, depth=depth, initial=initial)
+        pyfuncitem.user_properties.append(("picker", f"{kind} {result.name}: {result.status}"))
+        if result.status not in {"proved", "covered"}:
+            failures.append(result.to_json())
+    if failures:
+        pytest.fail("\n".join(failures), pytrace=False)
+    return True
+
+
 @pytest.fixture
 def dut(request):
     design = json.loads((Path(__file__).parent / "formal-model.json").read_text())
     native = getattr(import_module(__package__), "DUT" + design["top"])
-    configured = request.config.getini("picker_reset")
-    reset = None
-    if configured:
-        if len(configured) != 2 or configured[1] not in ("0", "1"):
-            raise pytest.UsageError("picker_reset expects a pin name and 0 or 1")
-        reset = configured[0], int(configured[1])
-    elif len(design["reset_idle"]) == 1:
-        name, idle = next(iter(design["reset_idle"].items()))
-        reset = name, 1 - idle
+    reset = _reset(request.config, design)
 
     def report(kind, result):
         line = f"edge {result.depth}: {kind} {result.name}: {result.status}"

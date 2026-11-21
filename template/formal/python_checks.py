@@ -1,4 +1,4 @@
-"""Translate side-effect-free checks from a Python helper into edge predicates."""
+"""Translate Python assertions and coverage goals into edge predicates."""
 import ast
 import inspect
 import logging
@@ -81,7 +81,52 @@ def _expression(node, pins):
     raise ValueError(f"unsupported Python check expression: {ast.unparse(node)}")
 
 
-def edge_checks(fn, ports):
+class _DutReads(ast.NodeTransformer):
+    """Resolve native DUT port reads and simple local aliases in a pytest body."""
+    def __init__(self, ports, globals_):
+        self.ports = ports
+        self.globals = globals_
+        self.aliases = {}
+        self.bindings = {}
+
+    def visit_Attribute(self, node):
+        pin = node.value
+        if (node.attr == "value" and isinstance(pin, ast.Attribute)
+                and isinstance(pin.value, ast.Name) and pin.value.id == "dut"):
+            if pin.attr not in self.ports:
+                raise ValueError(f"unknown DUT port {pin.attr!r}")
+            key = "dut." + pin.attr + ".value"
+            self.bindings[key] = pin.attr
+            return ast.Name(id=key, ctx=ast.Load())
+        return self.generic_visit(node)
+
+    def visit_Name(self, node):
+        if node.id in self.aliases:
+            return self.aliases[node.id]
+        value = self.globals.get(node.id)
+        if type(value) in (int, bool):
+            return ast.Constant(value)
+        return node
+
+    def body(self, statements):
+        normalized = []
+        for stmt in statements:
+            if not isinstance(stmt, ast.Assign):
+                normalized.append(self.visit(stmt))
+                continue
+            if (len(stmt.targets) != 1 or not isinstance(stmt.targets[0], ast.Name)
+                    or stmt.targets[0].id == "dut" or stmt.targets[0].id in self.globals):
+                raise ValueError("expected a local variable assignment in the formal test")
+            expr = self.visit(stmt.value)
+            # Validate even an unused assignment: never silently drop a DUT drive
+            # or a call to a simulation-side helper.
+            dummy = {key: z3.BitVecVal(0, 1) for key in self.bindings}
+            _expression(expr, dummy)
+            self.aliases[stmt.targets[0].id] = expr
+        return normalized
+
+
+def edge_checks(fn, ports, *, dut_test=False):
     """Read assert and cover statements without executing a symbolic Python if/assert."""
     if not inspect.isfunction(fn) or fn.__code__.co_freevars:
         raise ValueError("pass a Python function whose only inputs are its port arguments")
@@ -90,16 +135,25 @@ def edge_checks(fn, ports):
         raise ValueError("pass a source-backed Python check function")
     definition = source.body[0]
     args = definition.args
-    if definition.decorator_list or args.defaults or args.kwonlyargs or args.vararg or args.kwarg:
+    if (definition.decorator_list and not dut_test) or args.defaults or args.kwonlyargs or args.vararg or args.kwarg:
         raise ValueError("use an undecorated check with required positional port arguments")
     names = [arg.arg for arg in definition.args.posonlyargs + definition.args.args]
-    for name in names:
-        if name not in ports:
-            raise ValueError(f"{fn.__name__}: no top-level DUT port named {name!r}")
+    if dut_test:
+        if names != ["dut"] or inspect.unwrap(fn) is not fn:
+            raise ValueError("a formal pytest property must take just the dut fixture")
+        reader = _DutReads(ports, fn.__globals__)
+        definition.body = reader.body(definition.body)
+        bindings = reader.bindings
+    else:
+        bindings = {name: name for name in names}
+        for name in names:
+            if name not in ports:
+                raise ValueError(f"{fn.__name__}: no top-level DUT port named {name!r}")
 
     def predicate(expr, label, kind, guards):
         def evaluate(before, after):
-            pins = {name: (before if ports[name]["direction"] == "input" else after)[name] for name in names}
+            pins = {key: (before if ports[pin]["direction"] == "input" else after)[pin]
+                    for key, pin in bindings.items()}
             condition = _truth(_expression(expr, pins))
             if guards:
                 active = z3.And(*[_truth(_expression(test, pins)) == expected for test, expected in guards])

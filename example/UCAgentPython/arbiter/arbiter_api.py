@@ -9,10 +9,6 @@ def lane_mask(lane):
     return 1 << lane
 
 
-def starts_in_reset(pins):
-    return pins["rst"] == RESET_ACTIVE
-
-
 def api_arbiter_reset(dut):
     dut.rst.value = RESET_ACTIVE
     dut.request.value = 0
