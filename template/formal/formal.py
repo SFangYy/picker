@@ -1,9 +1,12 @@
 """Check Python transition properties against the Yosys model in this DUT package."""
 from dataclasses import asdict, dataclass, field
 import json
+import logging
 from pathlib import Path
 
 import z3
+
+from .python_checks import cover, edge_checks
 
 
 @dataclass
@@ -228,6 +231,21 @@ class Formal:
             return result("proved", depth)
         reason = step.solver.reason_unknown() if answer == z3.unknown else "induction step has a counterexample from an arbitrary state"
         return result("unknown", depth, reason=reason)
+
+    def check_python(self, fn, *, depth, initial=None, assume=None, prove=False):
+        """Check the assert and cover statements of a concrete Python port checker."""
+        results = []
+        for kind, predicate in edge_checks(fn, self.design["ports"]):
+            if kind == "assert":
+                result = self.check(predicate, depth=depth, initial=initial, assume=assume, prove=prove)
+            else:
+                result = self.cover(predicate, depth=depth, initial=initial, assume=assume)
+            logging.getLogger("picker.formal").info("%s %s: %s", kind, result.name, result.status)
+            results.append(result)
+        failures = [r.to_json() for r in results if r.status in {"fail", "infeasible", "unknown"}]
+        if failures:
+            raise AssertionError("\n".join(failures))
+        return results
 
     def cover(self, predicate, *, depth, initial=None, assume=None):
         """Find the first reachable edge satisfying predicate within the bound."""

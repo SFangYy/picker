@@ -29,6 +29,8 @@ make -C build/docs-adder/Adder -j4
 
 Verilator 用户可以通过 `picker export --formal` 为 Python DUT 附带 Yosys 模型，在 pytest 中用 Z3 检查性质并回放反例。[单时钟计数器示例](example/FormalCounter/README.md)
 
+UCAgent 用例可在原生 pytest fixture 中调用普通 Python 检查函数，再用 `Formal().check_python` 对同一份 `assert` 和 `cover` 做形式化检查。[Python 编写的 FSM 和仲裁器示例](example/UCAgentPython/README.md)
+
 已有 SystemVerilog 检查器时，用 `picker export --sva checker.sv` 将同一份 SVA 绑定到 Verilator 仿真并生成 SymbiYosys 的 prove、cover 任务。[UCAgent 示例](example/UCAgentSVA/README.md)
 
 ## 文档
