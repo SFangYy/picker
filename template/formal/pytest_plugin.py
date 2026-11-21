@@ -19,8 +19,13 @@ _FORMAL_DUT = object()
 
 
 def pytest_addoption(parser):
-    parser.addoption("--picker-formal-backend", choices=["z3", "formalmc"], default="z3",
+    parser.addoption("--picker-formal-backend", choices=["z3", "sby", "formalmc"], default="z3",
                      help="engine for marked Python formal properties")
+    parser.addoption("--picker-sby-mode", choices=["prove", "bmc"], default="prove",
+                     help="SBY mode for Python assert statements (cover goals use cover mode)")
+    for mode in ("prove", "bmc", "cover"):
+        parser.addini(f"picker_sby_{mode}_engines", f"SBY engine lines for {mode} tasks",
+                      type="linelist", default=["smtbmc z3"])
     parser.addoption("--picker-emit-sva", action="store_true",
                      help="also save the RTL and a portable clocked SVA checker for each formal property")
     parser.addoption("--picker-formalmc-exec", default="FormalMC", help="FormalMC executable or launcher")
@@ -111,6 +116,32 @@ def pytest_pyfunc_call(pyfuncitem):
             pytest.fail("\n".join(failures), pytrace=False)
         if use_formalmc:
             return True
+    if pyfuncitem.config.getoption("picker_formal_backend") == "sby":
+        from .sby import write_job
+        from .sby_runner import run_sby
+
+        if pyfuncitem.config.getoption("picker_history"):
+            raise pytest.UsageError("SBY writes native witnesses; --picker-history requires the z3 backend")
+        folder = pyfuncitem._request.getfixturevalue("tmp_path")
+        for i, (kind, predicate) in enumerate(checks, 1):
+            mode = "cover" if kind == "cover" else pyfuncitem.config.getoption("picker_sby_mode")
+            engines = pyfuncitem.config.getini(f"picker_sby_{mode}_engines")
+            job = folder / f"sby-{i}"
+            write_job(Path(__file__).parent, job, design, reset, depth, kind, predicate, mode, engines)
+            status = run_sby(job / "job.sby", job / "work")
+            if status == "PASS":
+                status = {"cover": "covered", "bmc": "bounded_pass", "prove": "proved"}[mode]
+            elif status == "FAIL":
+                status = "unreached" if mode == "cover" else "fail"
+            else:
+                status = status.lower()
+            line = f"{kind} {predicate.__name__}: {status} (SBY {mode}: {job})"
+            pyfuncitem.user_properties.append(("picker", line))
+            if status not in {"covered", "bounded_pass", "proved"}:
+                failures.append(line)
+        if failures:
+            pytest.fail("\n".join(failures), pytrace=False)
+        return True
     formal = Formal()
     for kind, predicate in checks:
         history = []
