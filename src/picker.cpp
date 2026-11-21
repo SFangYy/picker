@@ -125,6 +125,7 @@ int set_options_export_rtl(CLI::App &top_app)
     app->add_option("--internal", export_opts.internal,
                     "Exported internal signal config file, default is empty, means no internal pin");
 
+    app->add_flag("--formal", export_opts.formal, "Package a single-clock Yosys formal model for a Verilator Python DUT");
     app->add_flag("--checkpoints", export_opts.checkpoints, "Enable checkpoints, save/restore , default is OFF");
     app->add_flag("--vpi", export_opts.vpi, "Enable VPI, for flexible internal signal access default is OFF");
 
@@ -760,6 +761,19 @@ int main(int argc, char **argv)
         nlohmann::json signal_tree_json;
         auto input_parser = picker::parser::GetInputParser(export_opts.sim);
         input_parser(export_opts, sv_module_result);
+        if (export_opts.formal) {
+            if (export_opts.sim != "verilator" || export_opts.language != "python" ||
+                sv_module_result.size() != 1 || sv_module_result.front().module_nums != 1 ||
+                sv_module_result.front().module_name != export_opts.target_module_name ||
+                !export_opts.rtl_param.empty() || !export_opts.vflag.empty() || !export_opts.sflag.empty()) {
+                PK_FATAL("--formal requires one unrenamed Verilator Python top, default parameters and no custom frontend flags");
+            }
+            for (const auto &pin : sv_module_result.front().pins) {
+                if (!pin.array_name.empty() || !pin.aggregate_name.empty() || pin.logic_pin_type == "inout") {
+                    PK_FATAL("--formal requires flat input/output ports: %s", pin.logic_pin.c_str());
+                }
+            }
+        }
         picker::parser::internal(export_opts, internal_signal_result);
 
         // Macros must reach the simulator too. The frontend side was already

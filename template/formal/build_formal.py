@@ -1,0 +1,74 @@
+"""Build the opt-in formal companion from Picker's simulator file list."""
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+def describe(module):
+    ports = module["ports"]
+    clocks = set()
+    for cell in module["cells"].values():
+        kind = cell["type"]
+        if kind == "$dff":
+            if int(cell["parameters"]["CLK_POLARITY"], 2) != 1:
+                raise ValueError("formal requires positive-edge registers")
+            clocks.update(cell["connections"]["CLK"])
+        elif kind not in {
+            "$not", "$pos", "$neg", "$and", "$or", "$xor", "$xnor", "$reduce_and",
+            "$reduce_or", "$reduce_xor", "$reduce_xnor", "$reduce_bool", "$shl",
+            "$shr", "$sshl", "$sshr", "$shift", "$shiftx", "$lt", "$le", "$eq",
+            "$ne", "$ge", "$gt", "$add", "$sub", "$mul", "$div", "$mod",
+            "$logic_not", "$logic_and", "$logic_or", "$mux", "$pmux", "$bmux",
+            "$bwmux", "$bweqx", "$eqx", "$nex", "$slice", "$concat", "$scopeinfo",
+        }:
+            raise ValueError(f"unsupported formal cell {kind} at {cell['attributes'].get('src')}")
+    candidates = [name for name, port in ports.items()
+                  if port["direction"] == "input" and len(port["bits"]) == 1
+                  and set(port["bits"]) == clocks]
+    if len(clocks) != 1 or len(candidates) != 1:
+        raise ValueError("formal requires one scalar top-level clock driving all registers")
+    clock = candidates[0]
+    for name, port in ports.items():
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) or port["direction"] not in ("input", "output"):
+            raise ValueError(f"unsupported formal port {name}")
+        if name != clock and clocks.intersection(port["bits"]):
+            raise ValueError("formal does not support observing the clock as data")
+    for cell in module["cells"].values():
+        for pin, bits in cell["connections"].items():
+            if clocks.intersection(bits) and (cell["type"], pin) != ("$dff", "CLK"):
+                raise ValueError("formal does not support using the clock as data")
+    return {"clock": clock, "ports": {name: {"direction": p["direction"], "width": len(p["bits"])}
+            for name, p in ports.items() if name != clock}}
+
+
+def build(top, target):
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", top):
+        raise ValueError("formal requires a simple top-level module name")
+    yosys = shutil.which("yosys") or shutil.which("yowasp-yosys")
+    if not yosys:
+        raise SystemExit("install yosys or yowasp-yosys to use picker export --formal")
+    with tempfile.TemporaryDirectory(dir=".") as work:
+        work = Path(work)
+        with (work / "design.sv").open("wb") as source:
+            subprocess.run(["verilator", "-E", "-P", "--top-module", top,
+                            *shlex.split(os.environ.get("SIMULATOR_FLAGS", "")),
+                            "-f", "filelist.f"], stdout=source, check=True)
+        script = (f"read_verilog -sv design.sv; hierarchy -check -top {top}; "
+                  f"prep -flatten -top {top}; check -assert; write_json design.json; "
+                  "write_smt2 -wires model.smt2")
+        subprocess.run([yosys, "-Qq", "-p", script], cwd=work, check=True)
+        module = json.loads((work / "design.json").read_text())["modules"][top]
+        metadata = describe(module)
+        metadata["top"] = top
+        shutil.copyfile(work / "model.smt2", target / "model.smt2")
+        (target / "formal-model.json").write_text(json.dumps(metadata, indent=2) + "\n")
+
+
+if __name__ == "__main__":
+    build(sys.argv[1], Path(sys.argv[2]))

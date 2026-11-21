@@ -2,6 +2,9 @@
 #pragma once
 
 #include <sys/time.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
 #include <chrono>
 #include <regex>
 #include <set>
@@ -442,7 +445,6 @@ inline std::string get_executable_path()
 }
 
 #elif defined(__APPLE__)
-#include <mach-o/dyld.h>
 
 inline std::string get_executable_path()
 {

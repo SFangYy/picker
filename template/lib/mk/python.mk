@@ -6,4 +6,6 @@ default:
 	@cp python/Makefile ${TARGET}/Makefile
 	@cp python/dut.i ${TARGET}/dut.i
 	@cp python/dut.py ${TARGET}/__init__.py
-	@cd ${TARGET} && make
+{% if __HAS_FORMAL__ %}	@python3 python/formal/build_formal.py "${PROJECT}" "${TARGET}"
+	@cp python/formal/formal.py "${TARGET}/formal.py"
+{% endif %}	@cd ${TARGET} && make

@@ -159,5 +159,9 @@ namespace picker { namespace codegen {
         configure_array_bindings(external_pin, opts, data);
         inja::Environment env;
         recursive_render(src_dir, dst_dir, data, env);
+        if (opts.formal) {
+            std::filesystem::copy(opts.source_dir + "/formal", dst_dir + "/formal",
+                                  std::filesystem::copy_options::recursive);
+        }
     }
 }} // namespace picker::codegen

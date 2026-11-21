@@ -34,6 +34,7 @@ typedef struct export_opts {
     std::vector<std::string> source_module_name_list;
     std::string target_module_name;
     std::string internal;
+    bool formal = false;
     bool checkpoints;
     bool vpi;
     std::string frequency;

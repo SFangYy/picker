@@ -27,6 +27,8 @@ make -C build/docs-adder/Adder -j4
 
 在生成包的父目录中创建测试，就可以通过端口名给输入赋值并检查输出。教程包含完整脚本和预期结果。
 
+Verilator 用户可以通过 `picker export --formal` 为 Python DUT 附带 Yosys 模型，在 pytest 中用 Z3 检查性质并回放反例。[单时钟计数器示例](example/FormalCounter/README.md)
+
 ## 文档
 
 [完整中文文档](https://github.com/XS-MLVP/picker/blob/master/doc/zh/index.md) · [English documentation](https://github.com/XS-MLVP/picker/blob/master/doc/en/index.md)
