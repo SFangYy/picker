@@ -229,6 +229,18 @@ class Formal:
         reason = step.solver.reason_unknown() if answer == z3.unknown else "induction step has a counterexample from an arbitrary state"
         return result("unknown", depth, reason=reason)
 
+    def cover(self, predicate, *, depth, initial=None, assume=None):
+        """Find the first reachable edge satisfying predicate within the bound."""
+        def misses(before, after):
+            return z3.Not(_boolean(predicate(before, after)))
+
+        result = self.check(predicate.__name__, misses, depth=depth, initial=initial, assume=assume)
+        if result.status == "fail":
+            result.status = "covered"
+        elif result.status == "bounded_pass":
+            result.status = "unreached"
+        return result
+
     def _trace(self, unroll, depth, model):
         def values(frame, direction):
             return {name: model.eval(value, model_completion=True).as_long()

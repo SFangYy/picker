@@ -33,6 +33,7 @@ class Scenario:
         self._edges = []
         self._assumptions = []
         self._unroll = None
+        self._on_edge = None
         self.native = None
         for name, port in self._ports.items():
             if port["direction"] == "input":
@@ -120,8 +121,85 @@ class Scenario:
                 for name, value in self._inputs.items():
                     self.native.xport[name].value = z3.simplify(value).as_long()
                 self.native.RefreshComb()
+                if self._on_edge is not None:
+                    before = self._sample_ports()
                 clock.value = 1
                 self.native.RefreshComb()
+                if self._on_edge is not None:
+                    self._on_edge(len(self._edges), before, self._sample_ports())
+
+    def _sample_ports(self):
+        return {name: z3.BitVecVal(self.native.xport[name].value, port["width"])
+                for name, port in self._ports.items()}
+
+    def verify(self, *, driver, assertions=(), covers=(), depth, initial=None, assume=None, prove=False):
+        """Check the same edge predicates on a simulation drive or on freely unrolled RTL."""
+        if self._edges or self._assumptions or self._on_edge is not None:
+            raise ValueError("verify() needs a fresh scenario; put setup in driver, initial or assume")
+        if not isinstance(depth, int) or depth < 1:
+            raise ValueError("depth must be a positive integer")
+        checks = [("assert", fn) for fn in assertions] + [("cover", fn) for fn in covers]
+        if not checks:
+            raise ValueError("provide at least one assertion or cover predicate")
+
+        if self.formal:
+            results = []
+            for kind, fn in checks:
+                if kind == "assert":
+                    result = self.formal.check(fn, depth=depth, initial=initial, assume=assume, prove=prove)
+                else:
+                    result = self.formal.cover(fn, depth=depth, initial=initial, assume=assume)
+                results.append(result)
+        else:
+            results = self._monitor_driver(driver, checks, initial, assume)
+
+        failures = []
+        for (kind, _), result in zip(checks, results):
+            self._report(kind, result)
+            if result.status in {"fail", "infeasible", "unknown"}:
+                failures.append(result.to_json())
+        if failures:
+            raise AssertionError("\n".join(failures))
+        return results
+
+    def _monitor_driver(self, driver, checks, initial, assume):
+        clock = self.design["clock"]
+        results = [Result("pass" if kind == "assert" else "miss", fn.__name__, 0, clock)
+                   for kind, fn in checks]
+
+        def holds(value):
+            if isinstance(value, bool):
+                return value
+            if z3.is_bool(value):
+                value = z3.simplify(value)
+                if z3.is_true(value) or z3.is_false(value):
+                    return z3.is_true(value)
+            raise TypeError("simulation edge predicates must evaluate to a concrete Boolean")
+
+        def observe(edge, before, after):
+            if edge == 1 and initial is not None and not holds(initial(before)):
+                raise AssertionError("simulation driver violates initial condition on edge 1")
+            if assume is not None and not holds(assume(before)):
+                raise AssertionError(f"simulation driver violates assumption on edge {edge}")
+            for (kind, fn), result in zip(checks, results):
+                if result.status in {"fail", "covered"}:
+                    continue
+                result.depth = edge
+                matched = holds(fn(before, after))
+                if kind == "assert" and not matched:
+                    result.status = "fail"
+                    result.reason = f"before={before}, after={after}"
+                elif kind == "cover" and matched:
+                    result.status = "covered"
+
+        self._on_edge = observe
+        try:
+            driver(self)
+        finally:
+            self._on_edge = None
+        if not self._edges:
+            raise ValueError("simulation driver did not advance the clock")
+        return results
 
     def _model(self):
         if self._unroll is None:

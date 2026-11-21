@@ -1,10 +1,25 @@
-# 一份 pytest 用例驱动仿真和 formal
+# request/grant 示例：驱动和性质分开写
 
-`Grant.sv` 有六路请求。复位后，每个上升沿把当前请求中编号最低的有效位写入 `grant`，没有请求时写 0。`test_grant.py` 检查获准的每一位都有对应的请求。pytest 为每个标记的测试生成 `[sim]` 和 `[formal]` 两个实例。
+`test_grant.py` 定义了一个仿真驱动和两个性质。驱动负责复位、给 `request` 赋值和推进时钟。性质只接收同一个上升沿前后的端口值：
+
+```python
+def grant_requires_request(before, after):
+    return (after["grant"] & ~before["request"]) == 0
+
+def lane_5_granted(before, after):
+    return after["grant"] == 0b100000
+```
+
+用例中的 `dut.verify(driver=drive_requests, assertions=[grant_requires_request], covers=[lane_5_granted], initial=..., depth=4, prove=True)` 把它们交给 pytest 的两个实例。
+
+- **sim** 执行 `drive_requests`。驱动用第一拍复位，第二拍送入 `000010`。每次 `Step()` 都在输入稳定后、上升沿之前采集 `before`，在上升沿更新后采集 `after`。断言通过；本次驱动没有给第 5 路授权，cover 报告 `miss`。
+- **formal** 只使用性质和环境约束。Picker 自动展开至 4 个上升沿。第一拍要求 `rst=1`，未约束的请求和后续复位由求解器选择。断言在每个沿上检查；`prove=True` 还执行 k 归纳。cover 独立搜索给定深度内的最早命中路径。正确 RTL 上断言为 `proved`，cover 在第 2 拍找到 `request=100000, grant=100000`。
+- `initial(before)` 只约束第一个沿；可选的 `assume(before)` 约束每个被检查的沿。仿真也会核对驱动是否满足这些环境条件。`depth` 是 formal 的搜索界限；仿真监看驱动实际执行的所有沿。
+- `verify` 返回按声明顺序排列的结果。formal 的 cover 命中时包含可回放轨迹。断言反例会打印在 pytest 失败信息中。未命中的 cover 单独报告，同时保留其他性质的结果。
 
 ## 运行
 
-在本分支 Picker 源码根目录，激活与构建匹配的 Python 环境。示例需要 Verilator、Yosys（或 yowasp-yosys）、z3-solver 和 pytest。
+在本分支源码根目录激活与 Picker 构建匹配的 Python 环境。示例需要 Verilator、Yosys（或 yowasp-yosys）、z3-solver 和 pytest。
 
 ```sh
 run_dir=$(mktemp -d)
@@ -12,25 +27,6 @@ run_dir=$(mktemp -d)
 PYTHONPATH="$run_dir" python -m pytest -q example/FormalGrant/test_grant.py
 ```
 
-`pytest.ini` 加载导出包中的 `UT_Grant.pytest_plugin` 并指定同步复位引脚和有效电平。两个测试各运行两种模式，共四项。pytest 的 Picker checks 中分别列出断言和 cover 的结果。
+`pytest.ini` 加载导出包中的 pytest 插件并指定同步复位引脚与有效电平。在新目录重新导出并加入 `--rtl-define BROKEN_GRANT`，会启用一个只在请求为 `100000` 时把授权写成 `000001` 的错误。对这个包运行同一个文件，仿真样本仍然通过，formal 断言在第 2 拍失败，第 5 路的 cover 在 4 拍内也无法命中。
 
-## 从输入到结果
-
-导出时，Verilator 将 RTL 编译成可执行的仿真模型，Yosys 从同一份 RTL 导出 `model.smt2`。运行用例时，`dut.reset()` 用第一拍复位，并为下一拍撤销复位。用例的 `Step()` 再推进一拍，所以断言检查的是第 2 个上升沿后的输出。
-
-| 用例操作 | 仿真 | Formal |
-| --- | --- | --- |
-| `input("request", sample=2, symbolic=True)` | 取 6 位具体值 2 | 建立一个新的 6 位变量 |
-| `request.value = req`、`Step()` | 将 2 驱动到 DUT 并运行一个沿，得到 2 | 约束这一拍的请求等于该变量，输出遵守 Yosys 导出的状态转移 |
-| `expect((grant & ~req) == 0)` | 检查这次输出 | 询问 Z3 是否存在一个输入让未请求的位获准，找不到则返回 `bounded_pass` |
-| `cover(grant == 32)` | 样本 2 的结果为 `miss` | Z3 找到输入 32、输出 32，返回 `covered` 和可回放的轨迹 |
-
-`dut.expect` 和 `dut.assert_` 使用相同的断言语义。`dut.assume` 约束从调用位置往后的查询，仿真样本也必须满足条件。互相矛盾的假设会使测试失败。`dut.cover` 报告当前检查点能否命中目标；未命中单独列出，不使 pytest 失败。formal 命中时，可将返回的 `Result` 交给 `result.replay(新建的原生DUT)`，逐拍比对输出。
-
-`symbolic=False` 时，两种模式都使用 `sample`。同一个变量或未重新赋值的输入会保持原值；再次调用 `input` 才会获得新的符号变量。除配置的复位无效电平外，未驱动的普通输入初值为 0。输入写入在下一次 Step 的上升沿前生效，输出读取对应最近一个上升沿之后的值。端口与输入使用与 RTL 等宽的位向量。用 `dut.port("名称").value` 也可以访问与方法同名的端口。
-
-上述 formal 查询只覆盖脚本已走过的拍数和当前显式检查点。对符号条件请用 `dut.assert_` 或 `dut.expect`，组合布尔条件可用 `&` 和 `|`。普通 Python `assert`、`if`、`and`、`or` 会要求一个具体的真值，不适合直接检查符号信号。
-
-## 让工具找出一个错误输入
-
-在新目录再次导出，加入 `--rtl-define BROKEN_GRANT`。此开关只在请求等于二进制 `100000` 时，把授权错误地写成 `000001`。对这个包运行同一个测试文件，两个仿真实例继续通过，两个 formal 实例都失败。失败信息中的反例包含每拍的 `request` 和 `grant`，其中第 2 拍为十进制 32 和 1。
+之前用 `dut.input(..., symbolic=True)` 让两个后端共享驱动的示例保留在 `test_scenario.py`；该文件可以用相同的 pytest 命令单独运行。
