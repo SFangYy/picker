@@ -130,7 +130,12 @@ def edge_checks(fn, ports, *, dut_test=False):
     """Read assert and cover statements without executing a symbolic Python if/assert."""
     if not inspect.isfunction(fn) or fn.__code__.co_freevars:
         raise ValueError("pass a Python function whose only inputs are its port arguments")
-    source = ast.parse(textwrap.dedent(inspect.getsource(fn)))
+    lines, start_line = inspect.getsourcelines(fn)
+    source_text = textwrap.dedent("".join(lines))
+    source = ast.parse(source_text)
+    # Keep the author’s spelling before replacing local variables with DUT reads.
+    original_asserts = {(n.lineno, n.col_offset): ast.get_source_segment(source_text, n.test)
+                        for n in ast.walk(source) if isinstance(n, ast.Assert)}
     if len(source.body) != 1 or not isinstance(source.body[0], ast.FunctionDef):
         raise ValueError("pass a source-backed Python check function")
     definition = source.body[0]
@@ -150,7 +155,7 @@ def edge_checks(fn, ports, *, dut_test=False):
             if name not in ports:
                 raise ValueError(f"{fn.__name__}: no top-level DUT port named {name!r}")
 
-    def predicate(expr, label, kind, guards):
+    def predicate(expr, label, kind, guards, statement=None):
         def evaluate(before, after):
             pins = {key: (before if ports[pin]["direction"] == "input" else after)[pin]
                     for key, pin in bindings.items()}
@@ -159,6 +164,29 @@ def edge_checks(fn, ports, *, dut_test=False):
                 active = z3.And(*[_truth(_expression(test, pins)) == expected for test, expected in guards])
                 return z3.Implies(active, condition) if kind == "assert" else z3.And(active, condition)
             return condition
+        if statement is not None:
+            # Report just the operands of this assertion and its enclosing guards.
+            references = {node.id for term in [expr, *(test for test, _ in guards)]
+                          for node in ast.walk(term) if isinstance(node, ast.Name)}
+            used = {key: pin for key, pin in bindings.items() if key in references}
+            evaluate.ports = sorted(set(used.values()))
+            evaluate.location = f"{inspect.getsourcefile(fn)}:{start_line + statement.lineno - 1}"
+            evaluate.expression = original_asserts[statement.lineno, statement.col_offset]
+
+            def comparison(row):
+                if not (isinstance(expr, ast.Compare) and len(expr.ops) == 1 and isinstance(expr.ops[0], ast.Eq)):
+                    return None
+                pins = {}
+                for key, pin in used.items():
+                    phase = "inputs" if ports[pin]["direction"] == "input" else "after"
+                    pins[key] = z3.BitVecVal(row[phase][pin], ports[pin]["width"])
+                values = []
+                for operand in (expr.left, expr.comparators[0]):
+                    value = z3.simplify(_integer(_expression(operand, pins)))
+                    values.append(value.as_signed_long())
+                return tuple(values)
+
+            evaluate.comparison = comparison
         evaluate.__name__ = label
         return evaluate
 
@@ -176,7 +204,7 @@ def edge_checks(fn, ports, *, dut_test=False):
                     if not isinstance(statement.msg, ast.Constant) or not isinstance(statement.msg.value, str):
                         raise ValueError("use a string literal as the assertion message")
                     label = statement.msg.value
-                checks.append(("assert", predicate(statement.test, label, "assert", guards)))
+                checks.append(("assert", predicate(statement.test, label, "assert", guards, statement)))
                 continue
             if isinstance(statement, ast.Expr):
                 call = statement.value

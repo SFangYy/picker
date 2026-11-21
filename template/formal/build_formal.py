@@ -86,6 +86,12 @@ def build(top, target, *, sva=False):
             raise SystemExit(f"picker --formal: unsupported RTL in {top}: {error}") from None
         subprocess.run([yosys, "-Qq", "-p", "read_json design.json; clk2fflogic; write_smt2 -wires model.smt2"],
                        cwd=work, check=True)
+        # Preserve the exact Yosys input and its corresponding cell/source map.
+        # The pytest failure reporter reads these only when a witness exists.
+        debug = target / "formal-debug"
+        debug.mkdir(exist_ok=True)
+        for filename in ("design.json", "design.sv"):
+            shutil.copyfile(work / filename, debug / filename)
         metadata["top"] = top
         shutil.copyfile(work / "model.smt2", target / "model.smt2")
         (target / "formal-model.json").write_text(json.dumps(metadata, indent=2) + "\n")

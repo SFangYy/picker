@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from .failure_report import assertion_report
 from .formal import Formal
 from .python_checks import edge_checks
 from .scenario import Scenario
@@ -80,7 +81,17 @@ def pytest_pyfunc_call(pyfuncitem):
         else:
             result = formal.cover(predicate, depth=depth, initial=initial)
         pyfuncitem.user_properties.append(("picker", f"{kind} {result.name}: {result.status}"))
-        if result.status not in {"proved", "covered"}:
+        if kind == "assert" and result.status == "fail":
+            # Write the complete replay input before producing the short report.
+            folder = pyfuncitem._request.getfixturevalue("tmp_path")
+            stem = f"picker-failure-{len(failures) + 1}"
+            witness = folder / (stem + ".json")
+            witness.write_text(result.to_json())
+            report = assertion_report(result, predicate, formal.design, Path(__file__).parent)
+            log = folder / (stem + ".log")
+            log.write_text(report + "\n")
+            failures.append(f"{report}\nFailure log: {log}\nReplay JSON: {witness}")
+        elif result.status not in {"proved", "covered"}:
             failures.append(result.to_json())
     if failures:
         pytest.fail("\n".join(failures), pytrace=False)

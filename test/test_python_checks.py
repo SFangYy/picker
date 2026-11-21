@@ -6,6 +6,7 @@ import pytest
 
 z3 = pytest.importorskip("z3")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "template/formal"))
+from failure_report import assertion_report
 from python_checks import cover, edge_checks
 sys.path.pop(0)
 
@@ -70,3 +71,25 @@ def test_rejects_unused_drive_in_formal_pytest():
 
     with pytest.raises(ValueError, match="dut.Step"):
         edge_checks(property_fn, {"grant": {"direction": "output"}}, dut_test=True)
+
+
+def test_failure_report_uses_only_the_failing_assertion_and_guard(tmp_path):
+    from types import SimpleNamespace
+
+    def checks(dut):
+        unused = dut.noise.value
+        masked = dut.grant.value & dut.request.value
+        if dut.enable.value:
+            assert masked == dut.grant.value
+
+    ports = {name: {"direction": "input", "width": width}
+             for name, width in [("noise", 1), ("enable", 1), ("request", 6)]}
+    ports["grant"] = {"direction": "output", "width": 6}
+    (_, predicate), = edge_checks(checks, ports, dut_test=True)
+    row = {"edge": 2, "inputs": {"request": 32, "enable": 1, "noise": 0},
+           "before": {"grant": 0}, "after": {"grant": 1}}
+    report = assertion_report(SimpleNamespace(trace=[row], clock="clk"), predicate, {"ports": ports}, tmp_path)
+    assert "assert masked == dut.grant.value" in report
+    assert "pre  enable = 1" in report and "noise" not in report
+    assert "left=0, right=1" in report and "differing bits (LSB=0): 0" in report
+    assert "unresolved" in report
