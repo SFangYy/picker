@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Optional launcher for the user's SSH host with a ue environment.
+set -eu
+host=${PICKER_FORMALMC_HOST:?set PICKER_FORMALMC_HOST to the configured SSH host}
+remote=$(ssh -o BatchMode=yes -- "$host" 'mktemp -d "$HOME/picker-formalmc-XXXXXX"')
+[[ $remote =~ ^/[a-zA-Z0-9/_.-]+$ ]] || exit 2
+printf 'FormalMC remote job: %s\n' "$remote"
+scp -q -o BatchMode=yes -- design.sv checker.sv run.tcl "$host:$remote/"
+rc=0
+ssh -o BatchMode=yes -- "$host" "cd '$remote' && ue FormalMC -f run.tcl -override -work_dir work" || rc=$?
+scp -rq -o BatchMode=yes -- "$host:$remote/work" . || exit 1
+exit "$rc"

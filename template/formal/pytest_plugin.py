@@ -19,6 +19,11 @@ _FORMAL_DUT = object()
 
 
 def pytest_addoption(parser):
+    parser.addoption("--picker-formal-backend", choices=["z3", "formalmc"], default="z3",
+                     help="engine for marked Python formal properties")
+    parser.addoption("--picker-emit-sva", action="store_true",
+                     help="also save the RTL and a portable clocked SVA checker for each formal property")
+    parser.addoption("--picker-formalmc-exec", default="FormalMC", help="FormalMC executable or launcher")
     parser.addoption("--picker-history", action="store_true", help="trace failed Python checks to register writes")
     parser.addini("picker_formal_depth", "edge bound and induction depth for formal tests", default="6")
     parser.addini("picker_reset", "reset input name and active level, for example 'rst 1'", type="args")
@@ -45,6 +50,8 @@ def pytest_generate_tests(metafunc):
         raise pytest.UsageError("picker marker needs a dut fixture and a nonempty modes list")
     if any(mode not in ("sim", "formal") for mode in modes) or len(set(modes)) != len(modes):
         raise pytest.UsageError("picker modes must be unique entries from sim and formal")
+    if "formal" in modes and metafunc.config.getoption("picker_formal_backend") != "z3":
+        raise pytest.UsageError("external engines require a @pytest.mark.formal property with assert or cover")
     metafunc.parametrize("dut", modes, indirect=True)
 
 
@@ -70,8 +77,8 @@ def _reset(config, design):
 def pytest_pyfunc_call(pyfuncitem):
     if pyfuncitem.funcargs.get("dut") is not _FORMAL_DUT:
         return None
-    formal = Formal()
-    reset = _reset(pyfuncitem.config, formal.design)
+    design = json.loads((Path(__file__).parent / "formal-model.json").read_text())
+    reset = _reset(pyfuncitem.config, design)
     initial = (lambda pins: pins[reset[0]] == reset[1]) if reset else None
     try:
         depth = int(pyfuncitem.config.getini("picker_formal_depth"))
@@ -80,7 +87,32 @@ def pytest_pyfunc_call(pyfuncitem):
     if depth < 1:
         raise pytest.UsageError("picker_formal_depth must be a positive integer")
     failures = []
-    for kind, predicate in edge_checks(pyfuncitem.obj, formal.design["ports"], dut_test=True):
+    checks = edge_checks(pyfuncitem.obj, design["ports"], dut_test=True)
+    use_formalmc = pyfuncitem.config.getoption("picker_formal_backend") == "formalmc"
+    emit_sva = pyfuncitem.config.getoption("picker_emit_sva")
+    if use_formalmc and pyfuncitem.config.getoption("picker_history"):
+        raise pytest.UsageError("FormalMC witnesses currently use the native VCD; --picker-history requires Z3")
+    if use_formalmc or emit_sva:
+        from .formalmc import run_job, write_checker
+
+        folder = pyfuncitem._request.getfixturevalue("tmp_path")
+        for i, (kind, predicate) in enumerate(checks, 1):
+            job = folder / (f"formalmc-{i}" if use_formalmc else f"sva-{i}")
+            write_checker(Path(__file__).parent, job, design, reset, depth, kind, predicate)
+            if not use_formalmc:
+                pyfuncitem.user_properties.append(("picker", f"{kind} {predicate.__name__}: SVA files at {job}"))
+                continue
+            status = run_job(job, pyfuncitem.config.getoption("picker_formalmc_exec"), kind)
+            line = f"{kind} {predicate.__name__}: {status} (FormalMC: {job})"
+            pyfuncitem.user_properties.append(("picker", line))
+            if status not in {"proved", "covered"}:
+                failures.append(line)
+        if failures:
+            pytest.fail("\n".join(failures), pytrace=False)
+        if use_formalmc:
+            return True
+    formal = Formal()
+    for kind, predicate in checks:
         history = []
 
         def collect_history(failure, model):
