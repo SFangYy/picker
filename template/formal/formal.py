@@ -14,6 +14,7 @@ class Result:
     clock: str
     trace: list = field(default_factory=list)
     reason: str = ""
+    reset_idle: dict = field(default_factory=dict)
 
     def to_json(self):
         return json.dumps(asdict(self), indent=2)
@@ -22,27 +23,45 @@ class Result:
         """Drive a fresh Picker DUT and return its observed edge samples."""
         if self.status != "fail":
             raise ValueError("replay requires a reachable counterexample")
-        dut.InitClock(self.clock)
+        clock = dut.xport[self.clock]
+        clock.AsImmWrite()
         for name in self.trace[0]["inputs"]:
             dut.xport[name].AsImmWrite()
-        observed = []
-        for row in self.trace:
-            for name, value in row["inputs"].items():
+
+        def drive(inputs):
+            for name, value in inputs.items():
                 dut.xport[name].value = value
             dut.RefreshComb()
-            before = {name: dut.xport[name].value for name in row["before"]}
-            dut.Step(1)
-            after = {name: dut.xport[name].value for name in row["after"]}
-            # Before the first reset, formal can choose a different power-up state.
-            phases = {"after": after}
-            if row["edge"] > 1 or row["edge"] == self.depth:
-                phases["before"] = before
-            for phase, sample in phases.items():
-                for name, actual in sample.items():
-                    expected = row[phase][name]
-                    if actual != expected:
-                        raise AssertionError(f"edge {row['edge']} {phase}: {name} formal={expected} sim={actual}")
-            observed.append({"edge": row["edge"], "inputs": row["inputs"], "before": before, "after": after})
+
+        def sample(edge, phase, expected_values, compare=True):
+            values = {name: dut.xport[name].value for name in expected_values}
+            for name, actual in values.items():
+                expected = expected_values[name]
+                if compare and actual != expected:
+                    raise AssertionError(f"edge {edge} {phase}: {name} formal={expected} sim={actual}")
+            return values
+
+        observed = []
+        if self.reset_idle:
+            clock.value = 0
+            drive(self.trace[0]["inputs"] | self.reset_idle)
+        for row in self.trace:
+            clock.value = 0
+            dut.RefreshComb()
+            observation = {"edge": row["edge"], "inputs": row["inputs"]}
+            if "between" in row:
+                gap = row["between"]
+                drive(gap["inputs"])
+                observation["between"] = {"inputs": gap["inputs"], "outputs": sample(
+                    row["edge"], "between", gap["outputs"])}
+            drive(row["inputs"])
+            # Power-up can differ before the first edge. Always check the failure sample.
+            compare_before = row["edge"] > 1 or row["edge"] == self.depth
+            observation["before"] = sample(row["edge"], "before", row["before"], compare_before)
+            clock.value = 1
+            dut.RefreshComb()
+            observation["after"] = sample(row["edge"], "after", row["after"])
+            observed.append(observation)
         return observed
 
 
@@ -53,34 +72,56 @@ class _Unroll:
             self.solver.set(timeout=timeout_ms)
         top = design["top"]
         self.edges = []
+        self.between = {}
         lines = [model]
-        for index in range(depth):
-            frames = []
-            for phase in ("pre", "post"):
-                state = f"{phase}_{index}"
-                lines.extend([f"(declare-const {state} |{top}_s|)", f"(assert (|{top}_h| {state}))"])
-                frame = {}
-                for name, port in design["ports"].items():
-                    width = port["width"]
-                    symbol = f"{state}_{name}"
-                    expression = f"(|{top}_n {name}| {state})"
-                    if width == 1:
-                        expression = f"(ite {expression} #b1 #b0)"
-                    lines.extend([f"(declare-const {symbol} (_ BitVec {width}))",
-                                  f"(assert (= {symbol} {expression}))"])
-                    frame[name] = z3.BitVec(symbol, width)
-                frames.append(frame)
-            self.edges.append(frames)
-            # Two successors of the same pre-state have identical register updates.
-            # post samples stable inputs; next pre allows the next input vector.
-            lines.append(f"(assert (|{top}_t| pre_{index} post_{index}))")
+        previous = None
+        clock = design["clock"]
+        inputs = [name for name, port in design["ports"].items() if port["direction"] == "input"]
+
+        def sample(state, high=False, hold_inputs_from=None):
+            nonlocal previous
+            lines.extend([f"(declare-const {state} |{top}_s|)", f"(assert (|{top}_h| {state}))"])
+            level = "true" if high else "false"
+            lines.append(f"(assert (= (|{top}_n {clock}| {state}) {level}))")
+            if previous is not None:
+                lines.append(f"(assert (|{top}_t| {previous} {state}))")
+            previous = state
+            frame = {}
             for name, port in design["ports"].items():
-                if port["direction"] == "input":
-                    lines.append(f"(assert (= pre_{index}_{name} post_{index}_{name}))")
+                width = port["width"]
+                symbol = f"{state}_{name}"
+                expression = f"(|{top}_n {name}| {state})"
+                if width == 1:
+                    expression = f"(ite {expression} #b1 #b0)"
+                lines.extend([f"(declare-const {symbol} (_ BitVec {width}))",
+                              f"(assert (= {symbol} {expression}))"])
+                frame[name] = z3.BitVec(symbol, width)
+            if hold_inputs_from is not None:
+                for name in inputs:
+                    lines.append(f"(assert (= {state}_{name} {hold_inputs_from}_{name}))")
+            return frame
+
+        reset_idle = design["reset_idle"]
+        if reset_idle and initialized:
+            startup = sample("startup")
+            for name, value in reset_idle.items():
+                self.solver.add(startup[name] == value)
+
+        for index in range(depth):
             if index:
-                lines.append(f"(assert (|{top}_t| pre_{index-1} pre_{index}))")
+                # Separate clock transitions from input changes, including reset release.
+                sample(f"fall_{index}", hold_inputs_from=f"post_{index-1}")
+                self.between[index] = sample(f"between_{index}")
+            before = sample(f"pre_{index}")
+            after = sample(f"post_{index}", high=True, hold_inputs_from=f"pre_{index}")
+            self.edges.append((before, after))
+        if reset_idle and initialized:
+            for name in inputs:
+                if name not in reset_idle:
+                    self.solver.add(startup[name] == self.edges[0][0][name])
         if initialized:
-            lines.append(f"(assert (|{top}_i| pre_0))")
+            first = "startup" if reset_idle else "pre_0"
+            lines.append(f"(assert (|{top}_i| {first}))")
         self.solver.from_string("\n".join(lines))
 
 
@@ -108,11 +149,34 @@ class Formal:
         self.design = json.loads((package / "formal-model.json").read_text())
         self.model = (package / "model.smt2").read_text()
 
-    def check(self, name, predicate=None, *, depth, initial=None, assume=None, prove=False, timeout_ms=None):
+    def _prefix_constraints(self, unroll, prefix):
+        constraints = []
+        for index, entry in enumerate(prefix):
+            row = []
+            for phase, values in entry.items():
+                if phase == "inputs":
+                    frame = unroll.edges[index][0]
+                elif phase == "between" and index > 0:
+                    frame = unroll.between[index]
+                else:
+                    raise ValueError(f"invalid prefix phase {phase!r} on edge {index + 1}")
+                for pin, value in values.items():
+                    port = self.design["ports"].get(pin)
+                    if not port or port["direction"] != "input":
+                        raise ValueError(f"invalid prefix input {pin!r}")
+                    if not isinstance(value, int) or not 0 <= value < (1 << port["width"]):
+                        raise ValueError(f"invalid value for {pin}: {value!r}")
+                    row.append(frame[pin] == value)
+            constraints.append(row)
+        return constraints
+
+    def check(self, name, predicate=None, *, depth, initial=None, assume=None, prove=False, timeout_ms=None, prefix=()):
         """Check all edges through depth, optionally followed by k-induction.
 
         initial(pre) constrains only the first sample. assume(pre) applies to
         every permitted input sample. predicate(pre, post) describes one edge.
+        A bounded prefix may set concrete inputs at "inputs" (pre-edge) and
+        "between" (low clock before edges 2 and later). Other inputs stay symbolic.
         timeout_ms limits each solver query individually.
         """
         if predicate is None:
@@ -125,13 +189,19 @@ class Formal:
         if timeout_ms is not None and (not isinstance(timeout_ms, int) or timeout_ms < 1):
             raise ValueError("timeout_ms must be a positive integer")
 
+        if len(prefix) > depth or (prefix and prove):
+            raise ValueError("prefix requires a bounded check with depth >= len(prefix)")
+
         def result(status, edge, **details):
-            return Result(status, name, edge, self.design["clock"], **details)
+            return Result(status, name, edge, self.design["clock"], reset_idle=self.design["reset_idle"], **details)
 
         base = _Unroll(self.model, self.design, depth, True, timeout_ms)
+        concrete = self._prefix_constraints(base, prefix)
         if initial is not None:
             base.solver.add(_boolean(initial(base.edges[0][0])))
         for edge, (pre, post) in enumerate(base.edges, 1):
+            if edge <= len(concrete):
+                base.solver.add(*concrete[edge - 1])
             if assume is not None:
                 base.solver.add(_boolean(assume(pre)))
             feasible = base.solver.check()
@@ -163,6 +233,12 @@ class Formal:
         def values(frame, direction):
             return {name: model.eval(value, model_completion=True).as_long()
                     for name, value in frame.items() if self.design["ports"][name]["direction"] == direction}
-        return [{"edge": edge, "inputs": values(pre, "input"),
-                 "before": values(pre, "output"), "after": values(post, "output")}
-                for edge, (pre, post) in enumerate(unroll.edges[:depth], 1)]
+        trace = []
+        for index, (pre, post) in enumerate(unroll.edges[:depth]):
+            row = {"edge": index + 1, "inputs": values(pre, "input"),
+                   "before": values(pre, "output"), "after": values(post, "output")}
+            if index:
+                gap = unroll.between[index]
+                row["between"] = {"inputs": values(gap, "input"), "outputs": values(gap, "output")}
+            trace.append(row)
+        return trace

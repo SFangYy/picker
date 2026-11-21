@@ -13,15 +13,22 @@ import tempfile
 def describe(module):
     ports = module["ports"]
     clocks = set()
+    scalar_inputs = {p["bits"][0]: name for name, p in ports.items()
+                     if p["direction"] == "input" and len(p["bits"]) == 1}
+    reset_idle = {}
     for cell in module["cells"].values():
         kind = cell["type"]
-        if kind == "$dff":
+        if kind in {"$dff", "$adff", "$adffe"}:
             if int(cell["parameters"]["CLK_POLARITY"], 2) != 1:
                 raise ValueError("formal requires positive-edge registers")
             clocks.update(cell["connections"]["CLK"])
-        elif kind in {"$adff", "$adffe"}:
-            raise ValueError(f"asynchronous reset ({kind}) can change a register between clock edges; "
-                             "this backend samples only rising edges")
+            if "ARST" in cell["connections"]:
+                reset = scalar_inputs.get(cell["connections"]["ARST"][0])
+                if reset is None:
+                    raise ValueError("async reset replay requires a scalar top-level reset input")
+                inactive = 1 - int(cell["parameters"]["ARST_POLARITY"], 2)
+                if reset_idle.setdefault(reset, inactive) != inactive:
+                    raise ValueError(f"conflicting async reset polarities on {reset}")
         elif kind not in {
             "$not", "$pos", "$neg", "$and", "$or", "$xor", "$xnor", "$reduce_and",
             "$reduce_or", "$reduce_xor", "$reduce_xnor", "$reduce_bool", "$shl",
@@ -44,9 +51,9 @@ def describe(module):
             raise ValueError("formal does not support observing the clock as data")
     for cell in module["cells"].values():
         for pin, bits in cell["connections"].items():
-            if clocks.intersection(bits) and (cell["type"], pin) != ("$dff", "CLK"):
+            if clocks.intersection(bits) and pin != "CLK":
                 raise ValueError("formal does not support using the clock as data")
-    return {"clock": clock, "ports": {name: {"direction": p["direction"], "width": len(p["bits"])}
+    return {"clock": clock, "reset_idle": reset_idle, "ports": {name: {"direction": p["direction"], "width": len(p["bits"])}
             for name, p in ports.items() if name != clock}}
 
 
@@ -70,7 +77,7 @@ def build(top, target):
             metadata = describe(module)
         except ValueError as error:
             raise SystemExit(f"picker --formal: unsupported RTL in {top}: {error}") from None
-        subprocess.run([yosys, "-Qq", "-p", "read_json design.json; write_smt2 -wires model.smt2"],
+        subprocess.run([yosys, "-Qq", "-p", "read_json design.json; clk2fflogic; write_smt2 -wires model.smt2"],
                        cwd=work, check=True)
         metadata["top"] = top
         shutil.copyfile(work / "model.smt2", target / "model.smt2")

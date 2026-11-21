@@ -59,6 +59,29 @@ result = Formal().check(stays_saturated, initial=reset_first, depth=8)
 
 `--formal` 在生成 Verilator Python 扩展的同时，从相同的 RTL 文件清单用 Verilator 预处理，再用 Yosys 生成 SMT2 状态转移模型。`Formal.check` 在运行时通过 z3-solver 检查该模型；反例回放时才需要创建仿真 DUT。包内的 `formal-model.json` 记录时钟、端口方向和位宽，`model.smt2` 记录模型。
 
-例如，把计数器中的 `@(posedge clk)` 换成 `@(posedge clk or posedge rst)` 就会引入异步复位。仿真中时钟停在两拍之间时，拉高 `rst` 仍能把寄存器清零。当前形式化模型只描述从一个时钟上升沿推进一步，所以采用异步复位的寄存器会在导出时被拒绝，并提示 `unsupported RTL`。这时尚未运行 Python 性质检查。
+增加异步复位的版本见 `async_reset/SaturatingCounter.sv`。单顶层、单上升沿、普通位向量端口仍是本接口的范围。异步复位应直接连到标量顶层输入，Picker 从 Yosys 网表取得有效电平，在仿真启动时先驱动无效电平，以便首个复位动作可复现。寄存器复位值和更新逻辑均由 Yosys 建模。多时钟、锁存器、保留的存储器单元及黑盒超出本例支持范围。
 
-首版面向 Yosys Verilog 前端可综合的、单顶层、单上升沿、二值寄存器逻辑，使用默认模块参数和普通位向量输入输出。多时钟、异步复位、锁存器、保留的存储器单元及黑盒超出当前模型范围。端口轨迹可以说明哪个沿违反性质。追溯到内部 RTL 的具体赋值行、四态仿真等价性和求解性能优化均未在本例验证。
+## 同一条性质如何验证异步复位
+
+```sh
+async_dir=$(mktemp -d)
+./build/bin/picker export example/FormalCounter/async_reset/SaturatingCounter.sv \
+    --formal --tdir "$async_dir/UT_SaturatingCounter"
+PYTHONPATH="$async_dir" PICKER_COUNTER_TRACE="$async_dir/wrap.json" \
+    PICKER_PULSE_TRACE="$async_dir/reset-pulse.json" python -m pytest -q \
+    example/FormalCounter/test_counter.py example/FormalCounter/check_reset_pulse.py
+```
+
+原来的五个测试和 `stays_saturated` 可以直接跑在异步复位版上。不指定额外输入时，最早失败仍在第 5 拍。为验证模型能看见纯粹发生在两个沿之间的复位，`check_reset_pulse.py` 给同一性质传入三拍输入前缀 `prefix`。先让计数到 1，再在时钟为低时拉高、撤销复位，之后的输入交给求解器。前缀只适用于有界搜索，每一项只约束写出的输入；对于更早就失败的性质，反例在失败沿结束。
+
+| 采样点 | 异步复位版 count | 对同步版施加相同前缀 |
+| --- | --- | --- |
+| 第 2 个上升沿后 | 1 | 1 |
+| 拉高 rst，clk 为低 | 0 | 1 |
+| 撤销 rst，clk 仍为低 | 0 | 1 |
+| 第 3 个上升沿后 | 1 | 2 |
+| 首次违反饱和性质 | 第 6 个上升沿 | 第 5 个上升沿 |
+
+两个版本都用 Yosys 的 `clk2fflogic` 降低寄存器，再由 `write_smt2` 生成状态转移模型。Picker 为求解与回放约定同一事件顺序：上一上升沿后保持输入，拉低时钟，在低电平采一次可自由设置的 `between` 输入，再设置本沿的 `inputs` 并采 `before`，最后拉高时钟采 `after`。时钟和输入分开驱动并求值。返回 JSON 中的沿号按 RTL 上升沿计数；Yosys 的内部转换步数不计入 `depth`。
+
+回放在这些采样点比较端口值。`assume` 在 `before` 上生效，`between` 上的输入可用前缀单独指定。此例每两个上升沿之间提供一个额外低电平采样点，可表示一次在上升沿前已经撤销的复位脉冲。它验证的是数字事件顺序，复位撤销与时钟跳变重合、任意多个毛刺和物理脉宽不在本次实验范围。[Yosys clk2fflogic 文档](https://yosyshq.readthedocs.io/projects/yosys/en/v0.70/cmd/index_formal.html#clk2fflogic-convert-clocked-ffs-to-generic-ff-cells)
