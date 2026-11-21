@@ -19,6 +19,9 @@ def describe(module):
             if int(cell["parameters"]["CLK_POLARITY"], 2) != 1:
                 raise ValueError("formal requires positive-edge registers")
             clocks.update(cell["connections"]["CLK"])
+        elif kind in {"$adff", "$adffe"}:
+            raise ValueError(f"asynchronous reset ({kind}) can change a register between clock edges; "
+                             "this backend samples only rising edges")
         elif kind not in {
             "$not", "$pos", "$neg", "$and", "$or", "$xor", "$xnor", "$reduce_and",
             "$reduce_or", "$reduce_xor", "$reduce_xnor", "$reduce_bool", "$shl",
@@ -60,11 +63,15 @@ def build(top, target):
                             *shlex.split(os.environ.get("SIMULATOR_FLAGS", "")),
                             "-f", "filelist.f"], stdout=source, check=True)
         script = (f"read_verilog -sv design.sv; hierarchy -check -top {top}; "
-                  f"prep -flatten -top {top}; check -assert; write_json design.json; "
-                  "write_smt2 -wires model.smt2")
+                  f"prep -flatten -top {top}; check -assert; write_json design.json")
         subprocess.run([yosys, "-Qq", "-p", script], cwd=work, check=True)
         module = json.loads((work / "design.json").read_text())["modules"][top]
-        metadata = describe(module)
+        try:
+            metadata = describe(module)
+        except ValueError as error:
+            raise SystemExit(f"picker --formal: unsupported RTL in {top}: {error}") from None
+        subprocess.run([yosys, "-Qq", "-p", "read_json design.json; write_smt2 -wires model.smt2"],
+                       cwd=work, check=True)
         metadata["top"] = top
         shutil.copyfile(work / "model.smt2", target / "model.smt2")
         (target / "formal-model.json").write_text(json.dumps(metadata, indent=2) + "\n")

@@ -90,19 +90,36 @@ def _boolean(value):
     return value
 
 
+def when(*conditions, expect):
+    """Require expect on edges where all conditions hold, in formal or simulation."""
+    if not conditions:
+        raise ValueError("when() needs at least one condition")
+    terms = (*conditions, expect)
+    if all(isinstance(term, bool) for term in terms):
+        return not all(conditions) or expect
+    if not all(isinstance(term, bool) or z3.is_bool(term) for term in terms):
+        raise TypeError("use Boolean comparisons in when(), for example before['rst'] == 0")
+    return z3.Implies(z3.And(*conditions), expect)
+
+
 class Formal:
     def __init__(self):
         package = Path(__file__).parent
         self.design = json.loads((package / "formal-model.json").read_text())
         self.model = (package / "model.smt2").read_text()
 
-    def check(self, name, predicate, *, depth, initial=None, assume=None, prove=False, timeout_ms=None):
+    def check(self, name, predicate=None, *, depth, initial=None, assume=None, prove=False, timeout_ms=None):
         """Check all edges through depth, optionally followed by k-induction.
 
         initial(pre) constrains only the first sample. assume(pre) applies to
         every permitted input sample. predicate(pre, post) describes one edge.
         timeout_ms limits each solver query individually.
         """
+        if predicate is None:
+            predicate = name
+            if not callable(predicate) or not hasattr(predicate, "__name__"):
+                raise TypeError("pass a named property function, or a name and a predicate")
+            name = predicate.__name__
         if not isinstance(depth, int) or depth < 1:
             raise ValueError("depth must be a positive integer")
         if timeout_ms is not None and (not isinstance(timeout_ms, int) or timeout_ms < 1):
