@@ -1,25 +1,19 @@
-"""Load with pytest -p <DUT package>.pytest_plugin."""
+"""Optional pytest integration for an exported DUT (--picker-dut)."""
 from importlib import import_module
 import inspect
-import json
-from pathlib import Path
 
 import pytest
-import z3
 
-from .failure_report import assertion_report
-
-from .formal import Formal
-from .python_checks import edge_checks
-from .register_history import explain_reads, model_samples
-from .scenario import Scenario
-from .simulation_history import pytest_runtest_call, pytest_runtest_makereport, write_history
+from ._history import pytest_runtest_call, pytest_runtest_makereport
+from ._dut import load_dut
 
 _FORMAL_DUT = object()
 
 
 def pytest_addoption(parser):
-    parser.addoption("--picker-formal-backend", choices=["z3", "sby", "formalmc"], default="z3",
+    parser.addoption("--picker-dut", help="import name of the exported DUT package")
+    parser.addini("picker_dut", "import name of the exported DUT package")
+    parser.addoption("--picker-formal-backend", choices=["z3", "sby", "formalmc", "formalmc-vdb"], default="z3",
                      help="engine for marked Python formal properties")
     parser.addoption("--picker-sby-mode", choices=["prove", "bmc"], default="prove",
                      help="SBY mode for Python assert statements (cover goals use cover mode)")
@@ -82,7 +76,7 @@ def _reset(config, design):
 def pytest_pyfunc_call(pyfuncitem):
     if pyfuncitem.funcargs.get("dut") is not _FORMAL_DUT:
         return None
-    design = json.loads((Path(__file__).parent / "formal-model.json").read_text())
+    package, root, design = load_dut(pyfuncitem.config)
     reset = _reset(pyfuncitem.config, design)
     initial = (lambda pins: pins[reset[0]] == reset[1]) if reset else None
     try:
@@ -92,22 +86,37 @@ def pytest_pyfunc_call(pyfuncitem):
     if depth < 1:
         raise pytest.UsageError("picker_formal_depth must be a positive integer")
     failures = []
+    edge_checks = import_module(".python_checks", package.__name__).edge_checks
     checks = edge_checks(pyfuncitem.obj, design["ports"], dut_test=True)
     use_formalmc = pyfuncitem.config.getoption("picker_formal_backend") == "formalmc"
     emit_sva = pyfuncitem.config.getoption("picker_emit_sva")
+    if pyfuncitem.config.getoption("picker_formal_backend") == "formalmc-vdb":
+        check_native = import_module(".mc_native", package.__name__).check_native
+        if emit_sva or pyfuncitem.config.getoption("picker_history"):
+            raise pytest.UsageError("formalmc-vdb produces a native assertion and native VCD")
+        folder = pyfuncitem._request.getfixturevalue("tmp_path")
+        for result in check_native(design, checks, reset, folder,
+                                   pyfuncitem.config.getoption("picker_formalmc_exec")):
+            text = result.describe()
+            pyfuncitem.user_properties.append(("picker", f"assert {text}"))
+            if result.status != "proved":
+                failures.append(text)
+        if failures:
+            pytest.fail("\n".join(failures), pytrace=False)
+        return True
     if use_formalmc and pyfuncitem.config.getoption("picker_history"):
         raise pytest.UsageError("FormalMC witnesses currently use the native VCD; --picker-history requires Z3")
     if use_formalmc or emit_sva:
-        from .formalmc import run_job, write_checker
+        mc = import_module(".formalmc", package.__name__)
 
         folder = pyfuncitem._request.getfixturevalue("tmp_path")
         for i, (kind, predicate) in enumerate(checks, 1):
             job = folder / (f"formalmc-{i}" if use_formalmc else f"sva-{i}")
-            write_checker(Path(__file__).parent, job, design, reset, depth, kind, predicate)
+            mc.write_checker(root, job, design, reset, depth, kind, predicate)
             if not use_formalmc:
                 pyfuncitem.user_properties.append(("picker", f"{kind} {predicate.__name__}: SVA files at {job}"))
                 continue
-            status = run_job(job, pyfuncitem.config.getoption("picker_formalmc_exec"), kind)
+            status = mc.run_job(job, pyfuncitem.config.getoption("picker_formalmc_exec"), kind)
             line = f"{kind} {predicate.__name__}: {status} (FormalMC: {job})"
             pyfuncitem.user_properties.append(("picker", line))
             if status not in {"proved", "covered"}:
@@ -117,8 +126,8 @@ def pytest_pyfunc_call(pyfuncitem):
         if use_formalmc:
             return True
     if pyfuncitem.config.getoption("picker_formal_backend") == "sby":
-        from .sby import write_job
-        from .sby_runner import run_sby
+        write_job = import_module(".sby", package.__name__).write_job
+        run_sby = import_module(".sby_runner", package.__name__).run_sby
 
         if pyfuncitem.config.getoption("picker_history"):
             raise pytest.UsageError("SBY writes native witnesses; --picker-history requires the z3 backend")
@@ -127,7 +136,7 @@ def pytest_pyfunc_call(pyfuncitem):
             mode = "cover" if kind == "cover" else pyfuncitem.config.getoption("picker_sby_mode")
             engines = pyfuncitem.config.getini(f"picker_sby_{mode}_engines")
             job = folder / f"sby-{i}"
-            write_job(Path(__file__).parent, job, design, reset, depth, kind, predicate, mode, engines)
+            write_job(root, job, design, reset, depth, kind, predicate, mode, engines)
             status = run_sby(job / "job.sby", job / "work")
             if status == "PASS":
                 status = {"cover": "covered", "bmc": "bounded_pass", "prove": "proved"}[mode]
@@ -142,44 +151,21 @@ def pytest_pyfunc_call(pyfuncitem):
         if failures:
             pytest.fail("\n".join(failures), pytrace=False)
         return True
-    formal = Formal()
+    formal = import_module(".formal", package.__name__).Formal()
+    trace_log = import_module(".trace_log", package.__name__)
     for kind, predicate in checks:
-        history = []
-
-        def collect_history(failure, model):
-            row = failure.trace[-1]
-            reads = [(pin, failure.depth, row["after"][pin]) for pin in predicate.ports if pin in row["after"]]
-            history.append(dict(event="checkpoint", backend="z3", location=predicate.location,
-                                expression=predicate.expression, step=failure.depth))
-            if reads:
-                try:
-                    top = formal.design["top"]
-                    samples = model_samples(formal.model, top, model)
-                    history.extend(explain_reads(Path(__file__).parent, top, failure.clock, samples, failure.depth, reads))
-                except (ValueError, z3.Z3Exception) as exc:
-                    history.append(dict(event="unresolved", reason=str(exc)))
+        def record(failure, model):
+            folder = pyfuncitem._request.getfixturevalue("tmp_path")
+            stem = f"picker-failure-{len(failures) + 1}"
+            failures.append(trace_log.record_failure(formal, predicate, failure, model, folder, stem,
+                                                     pyfuncitem.config.getoption("picker_history")))
 
         if kind == "assert":
-            callback = collect_history if pyfuncitem.config.getoption("picker_history") else None
-            result = formal.check(predicate, depth=depth, initial=initial, prove=True, on_counterexample=callback)
+            result = formal.check(predicate, depth=depth, initial=initial, prove=True, on_counterexample=record)
         else:
             result = formal.cover(predicate, depth=depth, initial=initial)
         pyfuncitem.user_properties.append(("picker", f"{kind} {result.name}: {result.status}"))
-        if kind == "assert" and result.status == "fail":
-            # Write the complete replay input before producing the short report.
-            folder = pyfuncitem._request.getfixturevalue("tmp_path")
-            stem = f"picker-failure-{len(failures) + 1}"
-            witness = folder / (stem + ".json")
-            witness.write_text(result.to_json())
-            report = assertion_report(result, predicate, formal.design, Path(__file__).parent)
-            log = folder / (stem + ".log")
-            if history:
-                path = folder / (stem + "-history.jsonl")
-                write_history(path, history)
-                report += f"\nRegister history: {path}"
-            log.write_text(report + "\n")
-            failures.append(f"{report}\nFailure log: {log}\nReplay JSON: {witness}")
-        elif result.status not in {"proved", "covered"}:
+        if result.status not in {"proved", "covered", "fail"}:
             failures.append(result.to_json())
     if failures:
         pytest.fail("\n".join(failures), pytrace=False)
@@ -188,8 +174,9 @@ def pytest_pyfunc_call(pyfuncitem):
 
 @pytest.fixture
 def dut(request):
-    design = json.loads((Path(__file__).parent / "formal-model.json").read_text())
-    native = getattr(import_module(__package__), "DUT" + design["top"])
+    package, _, design = load_dut(request.config)
+    Scenario = import_module(".scenario", package.__name__).Scenario
+    native = getattr(package, "DUT" + design["top"])
     reset = _reset(request.config, design)
 
     def report(kind, result):

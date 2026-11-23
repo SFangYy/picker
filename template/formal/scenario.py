@@ -102,7 +102,7 @@ class Scenario:
 
     def reset(self):
         if self._reset is None:
-            raise ValueError("configure picker_reset in pytest.ini, e.g. 'rst 1'")
+            raise ValueError("configure the scenario reset input and its active level")
         name, active = self._reset
         self._write(name, active)
         self.Step()

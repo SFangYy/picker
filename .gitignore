@@ -1,5 +1,8 @@
 .history/
 example/
+!/example/
+/example/*
+!/example/FormalBIU/
 # Prerequisites
 *.d
 *.fst

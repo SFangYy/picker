@@ -82,7 +82,7 @@ def _expression(node, pins):
 
 
 class _DutReads(ast.NodeTransformer):
-    """Resolve native DUT port reads and simple local aliases in a pytest body."""
+    """Resolve native DUT port reads and simple local aliases in a DUT property."""
     def __init__(self, ports, globals_):
         self.ports = ports
         self.globals = globals_
@@ -90,14 +90,19 @@ class _DutReads(ast.NodeTransformer):
         self.bindings = {}
 
     def visit_Attribute(self, node):
-        pin = node.value
-        if (node.attr == "value" and isinstance(pin, ast.Attribute)
-                and isinstance(pin.value, ast.Name) and pin.value.id == "dut"):
-            if pin.attr not in self.ports:
-                raise ValueError(f"unknown DUT port {pin.attr!r}")
-            key = "dut." + pin.attr + ".value"
-            self.bindings[key] = pin.attr
-            return ast.Name(id=key, ctx=ast.Load())
+        if node.attr == "value":
+            pin = node.value
+            parts = []
+            while isinstance(pin, ast.Attribute):
+                parts.append(pin.attr)
+                pin = pin.value
+            if parts and isinstance(pin, ast.Name) and pin.id == "dut":
+                name = ".".join(reversed(parts))
+                if name not in self.ports:
+                    raise ValueError(f"unknown DUT port {name!r}")
+                key = "dut." + name + ".value"
+                self.bindings[key] = name
+                return ast.Name(id=key, ctx=ast.Load())
         return self.generic_visit(node)
 
     def visit_Name(self, node):
@@ -126,7 +131,7 @@ class _DutReads(ast.NodeTransformer):
         return normalized
 
 
-def edge_checks(fn, ports, *, dut_test=False):
+def edge_checks(fn, ports, *, dut_test=False, eventual_marker=None):
     """Read assert and cover statements without executing a symbolic Python if/assert."""
     if not inspect.isfunction(fn) or fn.__code__.co_freevars:
         raise ValueError("pass a Python function whose only inputs are its port arguments")
@@ -145,7 +150,7 @@ def edge_checks(fn, ports, *, dut_test=False):
     names = [arg.arg for arg in definition.args.posonlyargs + definition.args.args]
     if dut_test:
         if names != ["dut"] or inspect.unwrap(fn) is not fn:
-            raise ValueError("a formal pytest property must take just the dut fixture")
+            raise ValueError("a DUT property must take a single argument named dut")
         reader = _DutReads(ports, fn.__globals__)
         definition.body = reader.body(definition.body)
         bindings = reader.bindings
@@ -209,6 +214,14 @@ def edge_checks(fn, ports, *, dut_test=False):
             if isinstance(statement, ast.Expr):
                 call = statement.value
                 if statement is definition.body[0] and isinstance(call, ast.Constant) and isinstance(call.value, str):
+                    continue
+                if (eventual_marker is not None and isinstance(call, ast.Call)
+                        and isinstance(call.func, ast.Name) and fn.__globals__.get(call.func.id) is eventual_marker
+                        and len(call.args) == 1 and not call.keywords):
+                    # The caller checks the response on the entire suffix, independently
+                    # of whether the original triggering condition still holds there.
+                    checks.append(("trigger", predicate(ast.Constant(True), fn.__name__, "cover", guards)))
+                    checks.append(("response", predicate(call.args[0], fn.__name__, "cover", [])))
                     continue
                 if (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
                         and call.func.id not in names and fn.__globals__.get(call.func.id) is cover and len(call.args) == 2

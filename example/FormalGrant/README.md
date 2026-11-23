@@ -24,9 +24,9 @@ def lane_5_granted(before, after):
 ```sh
 run_dir=$(mktemp -d)
 ./build/bin/picker export example/FormalGrant/Grant.sv --formal --tdir "$run_dir/UT_Grant"
-PYTHONPATH="$run_dir" python -m pytest -q example/FormalGrant/test_grant.py
+PYTHONPATH="$PWD/integrations/pytest:$run_dir" python -m pytest -q example/FormalGrant/test_grant.py
 ```
 
-`pytest.ini` 加载导出包中的 pytest 插件并指定同步复位引脚与有效电平。在新目录重新导出并加入 `--rtl-define BROKEN_GRANT`，会启用一个只在请求为 `100000` 时把授权写成 `000001` 的错误。对这个包运行同一个文件，仿真样本仍然通过，formal 断言在第 2 拍失败，第 5 路的 cover 在 4 拍内也无法命中。
+`pytest.ini` 加载独立的 picker_pytest 插件并指定同步复位引脚与有效电平。在新目录重新导出并加入 `--rtl-define BROKEN_GRANT`，会启用一个只在请求为 `100000` 时把授权写成 `000001` 的错误。对这个包运行同一个文件，仿真样本仍然通过，formal 断言在第 2 拍失败，第 5 路的 cover 在 4 拍内也无法命中。
 
 之前用 `dut.input(..., symbolic=True)` 让两个后端共享驱动的示例保留在 `test_scenario.py`；该文件可以用相同的 pytest 命令单独运行。

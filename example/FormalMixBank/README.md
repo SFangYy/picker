@@ -8,10 +8,10 @@
 out=$(mktemp -d)
 ./build/bin/picker export example/FormalMixBank/MixBank.sv --sname MixBank \
     --formal -w dump.fst --tdir "$out/MixBank"
-PYTHONPATH="$out" python -m pytest -q example/FormalMixBank
+PYTHONPATH="$PWD/integrations/pytest:$out" python -m pytest -q example/FormalMixBank
 ```
 
-示例的 pytest.ini 已加载 DUT 包插件并启用 `--picker-history`。已有用例也可以在命令行使用 `-p 包名.pytest_plugin --picker-history`。在 macOS 上若编译 Verilator FST 提示找不到 lz4.h，可在导出前将 Homebrew 的 lz4/include 加入 CPLUS_INCLUDE_PATH，将 lz4/lib 加入链接搜索路径。
+示例的 pytest.ini 已加载独立的 Picker pytest 插件并启用 `--picker-history`。已有用例也可以在命令行使用 `-p picker_pytest --picker-dut=包名 --picker-history`。在 macOS 上若编译 Verilator FST 提示找不到 lz4.h，可在导出前将 Homebrew 的 lz4/include 加入 CPLUS_INCLUDE_PATH，将 lz4/lib 加入链接搜索路径。
 
 终端给出每个失败用例的 `picker-history.jsonl`。按行读取即可看到断言位置、元组各项来自哪次端口采样、哪一项不同，以及该值来自哪次写入。每条 `register_write` 含使该赋值生效的条件及操作数、沿前 RHS 操作数、寄存器沿前和沿后值、导出包内预处理 RTL 的路径和行号。这里第 7 拍和第 5 拍都发生了同值写入。用例的另一组参数使写入链整体后移三拍。将低位分支中的异或改为加法，两组参数均通过。
 

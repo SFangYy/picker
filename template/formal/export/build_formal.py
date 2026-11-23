@@ -87,7 +87,7 @@ def build(top, target, *, sva=False):
         subprocess.run([yosys, "-Qq", "-p", "read_json design.json; clk2fflogic; write_smt2 -wires model.smt2"],
                        cwd=work, check=True)
         # Preserve the exact Yosys input and its corresponding cell/source map.
-        # The pytest failure reporter reads these only when a witness exists.
+        # Backends and failure reports use these alongside the symbolic model.
         debug = target / "formal-debug"
         debug.mkdir(exist_ok=True)
         for filename in ("design.json", "design.sv"):

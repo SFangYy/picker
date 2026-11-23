@@ -1,12 +1,19 @@
 #!/usr/bin/env bash
-# Optional launcher for the user's SSH host with a ue environment.
+# Launcher for an SSH host providing ue FormalMC.
 set -eu
 host=${PICKER_FORMALMC_HOST:?set PICKER_FORMALMC_HOST to the configured SSH host}
 remote=$(ssh -o BatchMode=yes -- "$host" 'mktemp -d "$HOME/picker-formalmc-XXXXXX"')
 [[ $remote =~ ^/[a-zA-Z0-9/_.-]+$ ]] || exit 2
 printf 'FormalMC remote job: %s\n' "$remote"
-scp -q -o BatchMode=yes -- design.sv checker.sv run.tcl "$host:$remote/"
+files=(design.sv run.tcl)
+work=work
+if [[ -f query.vdb ]]; then files+=(query.vdb)
+elif [[ -f checker.sv ]]; then files+=(checker.sv)
+else work=export
+fi
+scp -q -o BatchMode=yes -- "${files[@]}" "$host:$remote/"
 rc=0
-ssh -o BatchMode=yes -- "$host" "cd '$remote' && ue FormalMC -f run.tcl -override -work_dir work" || rc=$?
-scp -rq -o BatchMode=yes -- "$host:$remote/work" . || exit 1
+ssh -o BatchMode=yes -- "$host" "cd '$remote' && ue FormalMC -f run.tcl -override -work_dir $work" || rc=$?
+scp -rq -o BatchMode=yes -- "$host:$remote/$work" . || exit 1
+if [[ $work == export && $rc == 0 ]]; then scp -q -o BatchMode=yes -- "$host:$remote/base.vdb" .; fi
 exit "$rc"

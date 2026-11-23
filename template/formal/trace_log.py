@@ -1,20 +1,17 @@
-"""Link failed Python tuple comparisons to the native reads that supplied them."""
+"""Failure traces and replay artifacts for exported Picker DUTs."""
 import ast
 from collections import deque
+from contextlib import contextmanager
 import dis
 from functools import lru_cache
-from importlib import import_module
 import json
 from pathlib import Path
 import sys
 
-import pytest
+import z3
 
-from .register_history import WaveSamples, explain_reads
-
-_PACKAGE = Path(__file__).parent
-_TRACE = pytest.StashKey()
-_PENDING = pytest.StashKey()
+from .register_history import WaveSamples, explain_reads, model_samples
+from .failure_report import assertion_report
 
 
 @lru_cache(maxsize=128)
@@ -62,17 +59,16 @@ class ReadTrace:
                 if all(type(v) is int and reads[i]["value"] == v for i, v in enumerate(value)):
                     self.samples.append((value, reads))
 
-    def checkpoint(self, entry, edge):
-        path = Path(entry.path)
-        line = entry.lineno + 1
+    def checkpoint(self, path, line, locals_, edge):
+        path = Path(path)
         node = next((n.test for n in ast.walk(ast.parse(path.read_text())) if isinstance(n, ast.Assert)
                      and n.lineno <= line <= n.end_lineno), None)
         yield dict(event="checkpoint", file=str(path), line=line, step=edge,
                    expression=ast.unparse(node) if node else None)
         if (isinstance(node, ast.Compare) and len(node.ops) == 1 and isinstance(node.ops[0], ast.Eq)
                 and isinstance(node.left, ast.Name) and isinstance(node.comparators[0], ast.Name)):
-            left = entry.frame.f_locals.get(node.left.id)
-            right = entry.frame.f_locals.get(node.comparators[0].id)
+            left = locals_.get(node.left.id)
+            right = locals_.get(node.comparators[0].id)
             linked = False
             for value, reads in self.samples:
                 if value is not left and value is not right:
@@ -88,24 +84,13 @@ class ReadTrace:
         yield dict(event="unresolved", reason="no retained direct tuple read linked to this comparison")
 
 
-@pytest.hookimpl(hookwrapper=True)
-def pytest_runtest_call(item):
-    if not item.config.getoption("picker_history"):
-        yield
-        return
-    package = import_module(__package__)
-    design = json.loads((_PACKAGE / "formal-model.json").read_text())
-    native_type = getattr(package, "DUT" + design["top"])
-    duts = [obj for obj in item.funcargs.values() if isinstance(obj, native_type)]
-    if len(duts) != 1:
-        yield
-        return
-    trace = ReadTrace(duts[0], Path(item.config.rootpath), design["ports"])
-    item.stash[_TRACE] = (trace, design)
+@contextmanager
+def capture_reads(trace, pin_type):
+    """Capture reads while simulation runs and restore the native class on exit."""
     if sys.getprofile() is not None:
         yield
         return
-    pin_type = package.xsp.XData
+    original = vars(pin_type).get("__getattribute__")
     getter = pin_type.__getattribute__
 
     def get(pin, name):
@@ -114,40 +99,59 @@ def pytest_runtest_call(item):
             trace.read(sys._getframe(1), pin, value)
         return value
 
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(pin_type, "__getattribute__", get)
+    pin_type.__getattribute__ = get
+    try:
         sys.setprofile(trace.returned)
+        yield
+    finally:
+        sys.setprofile(None)
+        if original is None:
+            del pin_type.__getattribute__
+        else:
+            pin_type.__getattribute__ = original
+
+
+def complete_simulation_history(path, events, wave, clocks, edge, design):
+    """Resolve mismatched reads after the simulator has finished writing its wave."""
+    reads = [(r["port"], r["step"], r["value"]) for r in events
+             if r["event"] == "pin_read" and r["mismatch"]]
+    if reads:
         try:
-            yield
-        finally:
-            sys.setprofile(None)
-
-
-@pytest.hookimpl(hookwrapper=True)
-def pytest_runtest_makereport(item, call):
-    report = (yield).get_result()
-    if report.when == "call" and call.excinfo and call.excinfo.errisinstance(AssertionError) and _TRACE in item.stash:
-        trace, design = item.stash[_TRACE]
-        edge = int(trace.dut.xclock.clk)
-        events = [dict(event="test", nodeid=item.nodeid, backend="verilator")]
-        events.extend(trace.checkpoint(call.excinfo.traceback[-1], edge))
-        path = item._request.getfixturevalue("tmp_path") / "picker-history.jsonl"
-        wave = trace.dut._picker_waveform if trace.dut._picker_continuous_wave else None
-        item.stash[_PENDING] = (path, events, wave, tuple(trace.dut._picker_clocks), edge, design)
-        report.sections.append(("Picker register history", str(path)))
-    if report.when == "teardown" and _PENDING in item.stash:
-        path, events, wave, clocks, edge, design = item.stash[_PENDING]
-        reads = [(r["port"], r["step"], r["value"]) for r in events if r["event"] == "pin_read" and r["mismatch"]]
-        if reads:
-            try:
-                if not wave or clocks != (design["clock"],):
-                    raise ValueError("need a continuous waveform and one bound design clock")
-                samples = WaveSamples(wave, design["top"], clocks[0], edge)
-                events.extend(explain_reads(_PACKAGE, design["top"], clocks[0], samples.value, edge, reads))
-            except (ImportError, OSError, ValueError, RuntimeError) as exc:
-                events.append(dict(event="unresolved", reason=str(exc)))
-        write_history(path, events)
+            if not wave or clocks != (design["clock"],):
+                raise ValueError("need a continuous waveform and one bound design clock")
+            samples = WaveSamples(wave, design["top"], clocks[0], edge)
+            events.extend(explain_reads(Path(__file__).parent, design["top"], clocks[0], samples.value, edge, reads))
+        except (ImportError, OSError, ValueError, RuntimeError) as exc:
+            events.append(dict(event="unresolved", reason=str(exc)))
+    write_history(path, events)
 
 
 def write_history(path, events):
     path.write_text("".join(json.dumps(event, ensure_ascii=False) + "\n" for event in events))
+
+
+def record_failure(formal, predicate, result, model, directory, stem, history):
+    root = Path(__file__).parent
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    witness = directory / (stem + ".json")
+    witness.write_text(result.to_json())
+    report = assertion_report(result, predicate, formal.design, root)
+    log = directory / (stem + ".log")
+    if history:
+        events = [dict(event="checkpoint", backend="z3", location=predicate.location,
+                       expression=predicate.expression, step=result.depth)]
+        row = result.trace[-1]
+        reads = [(pin, result.depth, row["after"][pin]) for pin in predicate.ports if pin in row["after"]]
+        if reads:
+            try:
+                top = formal.design["top"]
+                samples = model_samples(formal.model, top, model)
+                events.extend(explain_reads(root, top, result.clock, samples, result.depth, reads))
+            except (ValueError, z3.Z3Exception) as exc:
+                events.append(dict(event="unresolved", reason=str(exc)))
+        path = directory / (stem + "-history.jsonl")
+        write_history(path, events)
+        report += f"\nRegister history: {path}"
+    log.write_text(report + "\n")
+    return f"{report}\nFailure log: {log}\nReplay JSON: {witness}"

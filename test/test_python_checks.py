@@ -93,3 +93,23 @@ def test_failure_report_uses_only_the_failing_assertion_and_guard(tmp_path):
     assert "pre  enable = 1" in report and "noise" not in report
     assert "left=0, right=1" in report and "differing bits (LSB=0): 0" in report
     assert "unresolved" in report
+
+
+def _eventual_test_marker(condition):
+    raise AssertionError("marker should only be interpreted")
+
+
+def test_eventual_response_can_arrive_after_guard_drops():
+    def property_fn(dut):
+        if dut.lsu.cmd.accepted.value:
+            _eventual_test_marker(dut.lsu.rsp.valid.value)
+
+    ports = {key: {"direction": "output"} for key in ("lsu.cmd.accepted", "lsu.rsp.valid")}
+    with pytest.raises(ValueError, match="expected assert or cover"):
+        edge_checks(property_fn, ports, dut_test=True)
+    checks = dict(edge_checks(property_fn, ports, dut_test=True, eventual_marker=_eventual_test_marker))
+
+    for accepted, valid in [(1, 0), (0, 1), (1, 1), (0, 0)]:
+        sample = {key: z3.BitVecVal(v, 1) for key, v in zip(ports, (accepted, valid))}
+        assert z3.is_true(z3.simplify(checks["trigger"]({}, sample))) == bool(accepted)
+        assert z3.is_true(z3.simplify(checks["response"]({}, sample))) == bool(valid)

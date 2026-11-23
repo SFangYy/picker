@@ -11,7 +11,7 @@ out=$(mktemp -d)
 rtl=../UCAgent/examples/Formal/arbiter
 ./build/bin/picker export "$rtl/arbiter.v" "$rtl/gnt2bin.v" --sname arbiter \
     --formal --tdir "$out/arbiter"
-export PYTHONPATH="$out"
+export PYTHONPATH="$PWD/integrations/pytest:$out"
 suite=example/UCAgentPython/arbiter
 python -m pytest -q "$suite" -m sim
 python -m pytest -q "$suite" -m formal
@@ -53,7 +53,7 @@ def test_last_lane_reachable(dut):
 out=$(mktemp -d)
 fsm=../UCAgent/examples/FSM
 ./build/bin/picker export "$fsm/FSM.v" --sname FSM --formal --tdir "$out/FSM"
-PYTHONPATH="$out:$fsm/unity_test/tests" python -m pytest -q -p FSM.pytest_plugin \
+PYTHONPATH="$PWD/integrations/pytest:$out:$fsm/unity_test/tests" python -m pytest -q -p picker_pytest --picker-dut=FSM \
     example/UCAgentPython/test_fsm.py \
     "$fsm/unity_test/tests/test_FSM_api_basic.py::test_api_FSM_step_and_check_pulse"
 ```

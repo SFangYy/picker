@@ -7,7 +7,7 @@ source .venv/bin/activate
 out=$(mktemp -d)
 ./build/bin/picker export example/SymbiYosys/Complement.v --sname Complement \
     --formal --tdir "$out/Complement"
-export PYTHONPATH="$out"
+export PYTHONPATH="$PWD/integrations/pytest:$out"
 suite=example/SymbiYosys/test_alarm.py
 python -m pytest -q "$suite" --picker-formal-backend=sby -o 'picker_sby_prove_engines=abc pdr'
 python -m pytest -q "$suite" --picker-formal-backend=sby -o 'picker_sby_prove_engines=smtbmc z3'

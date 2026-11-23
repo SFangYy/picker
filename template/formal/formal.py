@@ -2,11 +2,56 @@
 from dataclasses import asdict, dataclass, field
 import json
 import logging
+import tempfile
 from pathlib import Path
 
 import z3
 
 from .python_checks import cover, edge_checks
+
+
+def prove(property_fn, *, backend="z3", depth=None, initial=None, assume=None,
+          log_dir=None, executable="FormalMC"):
+    """Prove a Python DUT property independently of the test runner.
+
+    Z3 defaults to six edges plus induction. log_dir captures failure traces.
+    FormalMC VDB performs its own proof and retains its job, logs and native VCD.
+    A single inferred asynchronous reset is asserted during initialization.
+    """
+    root = Path(__file__).parent
+    design = json.loads((root / "formal-model.json").read_text())
+    resets = design["reset_idle"]
+    reset = None
+    if len(resets) == 1:
+        pin, idle = next(iter(resets.items()))
+        reset = pin, 1 - idle
+    checks = edge_checks(property_fn, design["ports"], dut_test=True)
+    if backend == "formalmc-vdb":
+        from .mc_native import check_native
+
+        if initial is not None or assume is not None or depth is not None:
+            raise ValueError("depth, initial and assume are Z3 options")
+        if log_dir is not None:
+            Path(log_dir).mkdir(parents=True, exist_ok=True)
+        directory = Path(tempfile.mkdtemp(dir=log_dir, prefix="picker-mc-"))
+        results = list(check_native(design, checks, reset, directory, executable))
+        failures = [r.describe() for r in results if r.status != "proved"]
+        if failures:
+            raise AssertionError("\n".join(failures))
+        return results
+    if backend != "z3":
+        raise ValueError(f"Unknown proof backend {backend!r}")
+    if initial is None and reset:
+        def reset_asserted(pins):
+            return pins[reset[0]] == reset[1]
+        initial = reset_asserted
+    model = Formal()
+    depth = 6 if depth is None else depth
+    results = model._run_checks(checks, depth, initial, assume, prove=True, log_dir=log_dir)
+    for result in results:
+        if result.status == "unreached":
+            raise AssertionError(result.to_json())
+    return results
 
 
 @dataclass
@@ -240,17 +285,29 @@ class Formal:
 
     def check_python(self, fn, *, depth, initial=None, assume=None, prove=False):
         """Check the assert and cover statements of a concrete Python port checker."""
+        checks = edge_checks(fn, self.design["ports"])
+        return self._run_checks(checks, depth, initial, assume, prove)
+
+    def _run_checks(self, checks, depth, initial, assume, prove, log_dir=None):
         results = []
-        for kind, predicate in edge_checks(fn, self.design["ports"]):
+        reports = []
+        for kind, predicate in checks:
             if kind == "assert":
-                result = self.check(predicate, depth=depth, initial=initial, assume=assume, prove=prove)
+                def record(failure, model):
+                    from .trace_log import record_failure
+                    Path(log_dir).mkdir(parents=True, exist_ok=True)
+                    folder = tempfile.mkdtemp(dir=log_dir, prefix="picker-failure-")
+                    reports.append(record_failure(self, predicate, failure, model, folder, "failure", True))
+
+                result = self.check(predicate, depth=depth, initial=initial, assume=assume, prove=prove,
+                                    on_counterexample=record if log_dir is not None else None)
             else:
                 result = self.cover(predicate, depth=depth, initial=initial, assume=assume)
             logging.getLogger("picker.formal").info("%s %s: %s", kind, result.name, result.status)
             results.append(result)
         failures = [r.to_json() for r in results if r.status in {"fail", "infeasible", "unknown"}]
         if failures:
-            raise AssertionError("\n".join(failures))
+            raise AssertionError("\n".join(failures + reports))
         return results
 
     def cover(self, predicate, *, depth, initial=None, assume=None):
