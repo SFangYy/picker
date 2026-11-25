@@ -192,8 +192,9 @@ def when(*conditions, expect):
 
 
 class Formal:
-    def __init__(self):
-        package = Path(__file__).parent
+    def __init__(self, model_dir=None):
+        """Load model data from this DUT package or an explicitly supplied model directory."""
+        package = Path(__file__).parent if model_dir is None else Path(model_dir)
         self.design = json.loads((package / "formal-model.json").read_text())
         self.model = (package / "model.smt2").read_text()
 

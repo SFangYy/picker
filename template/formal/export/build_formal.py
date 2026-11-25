@@ -29,6 +29,16 @@ def describe(module):
                 inactive = 1 - int(cell["parameters"]["ARST_POLARITY"], 2)
                 if reset_idle.setdefault(reset, inactive) != inactive:
                     raise ValueError(f"conflicting async reset polarities on {reset}")
+        elif kind == "$mem_v2":
+            # clk2fflogic lowers enabled memory clocks. Asynchronous read ports have
+            # no active clock; synchronous ports must use the same rising edge as the DUT.
+            for prefix in ("RD", "WR"):
+                enabled = int(cell["parameters"][prefix + "_CLK_ENABLE"], 2)
+                positive = int(cell["parameters"][prefix + "_CLK_POLARITY"], 2)
+                bits = cell["connections"][prefix + "_CLK"]
+                if enabled & ~positive or (prefix == "WR" and enabled != (1 << len(bits)) - 1):
+                    raise ValueError("formal memories require positive-edge writes and positive-edge or async reads")
+                clocks.update(bit for i, bit in enumerate(bits) if enabled & (1 << i))
         elif kind not in {
             "$not", "$pos", "$neg", "$and", "$or", "$xor", "$xnor", "$reduce_and",
             "$reduce_or", "$reduce_xor", "$reduce_xnor", "$reduce_bool", "$shl",
@@ -51,7 +61,8 @@ def describe(module):
             raise ValueError("formal does not support observing the clock as data")
     for cell in module["cells"].values():
         for pin, bits in cell["connections"].items():
-            if clocks.intersection(bits) and pin != "CLK":
+            clock_pins = {"RD_CLK", "WR_CLK"} if cell["type"] == "$mem_v2" else {"CLK"}
+            if clocks.intersection(bits) and pin not in clock_pins:
                 raise ValueError("formal does not support using the clock as data")
     return {"clock": clock, "reset_idle": reset_idle, "ports": {name: {"direction": p["direction"], "width": len(p["bits"])}
             for name, p in ports.items() if name != clock}}

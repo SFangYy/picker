@@ -1,5 +1,6 @@
 """Translate Python assertions and coverage goals into edge predicates."""
 import ast
+import copy
 import inspect
 import logging
 import operator
@@ -131,6 +132,25 @@ class _DutReads(ast.NodeTransformer):
         return normalized
 
 
+class _SampleReads(ast.NodeTransformer):
+    """Render each bound name as a read from a concrete replay sample."""
+
+    def __init__(self, bindings):
+        self.bindings = bindings
+
+    def visit(self, node):
+        # Local aliases may share subtrees. Keep the proof's tree immutable.
+        node = copy.copy(node)
+        for name, field in ast.iter_fields(node):
+            if isinstance(field, list):
+                setattr(node, name, field.copy())
+        return super().visit(node)
+
+    def visit_Name(self, node):
+        return ast.Subscript(ast.Name("row", ast.Load()),
+                             ast.Constant(self.bindings[node.id]), ast.Load())
+
+
 def edge_checks(fn, ports, *, dut_test=False, eventual_marker=None):
     """Read assert and cover statements without executing a symbolic Python if/assert."""
     if not inspect.isfunction(fn) or fn.__code__.co_freevars:
@@ -177,6 +197,17 @@ def edge_checks(fn, ports, *, dut_test=False, eventual_marker=None):
             evaluate.ports = sorted(set(used.values()))
             evaluate.location = f"{inspect.getsourcefile(fn)}:{start_line + statement.lineno - 1}"
             evaluate.expression = original_asserts[statement.lineno, statement.col_offset]
+
+            # Expand aliases once so a generated replay can check the same branch
+            # with concrete samples, independently of the original test module.
+            def replay_check():
+                body = ast.Assert(expr, None)
+                for test, expected in reversed(guards):
+                    condition = test if expected else ast.UnaryOp(ast.Not(), test)
+                    body = ast.If(condition, [body], [])
+                return ast.unparse(_SampleReads(bindings).visit(body))
+
+            evaluate.replay_check = replay_check
 
             def comparison(row):
                 if not (isinstance(expr, ast.Compare) and len(expr.ops) == 1 and isinstance(expr.ops[0], ast.Eq)):

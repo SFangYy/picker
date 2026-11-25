@@ -7,6 +7,7 @@ import pytest
 z3 = pytest.importorskip("z3")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "template/formal"))
 from failure_report import assertion_report
+from mc_replay import input_events
 from python_checks import cover, edge_checks
 sys.path.pop(0)
 
@@ -55,8 +56,15 @@ def test_native_port_reads_and_local_assignments():
 
     ports = {"request": {"direction": "input"}, "grant": {"direction": "output"}}
     (_, assertion), (_, goal) = edge_checks(property_fn, ports, dut_test=True)
+    source = compile(assertion.replay_check(), "<generated replay>", "exec")
     for request in (0, 4, 5):
         for grant in (0, 1, 4):
+            row = {"request": request, "grant": grant}
+            if request & LANE_MASK and grant != 4:
+                with pytest.raises(AssertionError):
+                    exec(source, {"row": row})
+            else:
+                exec(source, {"row": row})
             # Give each opposite phase a different value to catch sampling mistakes.
             before = {"request": z3.BitVecVal(request, 3), "grant": z3.BitVecVal(7, 3)}
             after = {"request": z3.BitVecVal(7, 3), "grant": z3.BitVecVal(grant, 3)}
@@ -113,3 +121,23 @@ def test_eventual_response_can_arrive_after_guard_drops():
         sample = {key: z3.BitVecVal(v, 1) for key, v in zip(ports, (accepted, valid))}
         assert z3.is_true(z3.simplify(checks["trigger"]({}, sample))) == bool(accepted)
         assert z3.is_true(z3.simplify(checks["response"]({}, sample))) == bool(valid)
+
+
+def test_mc_replay_extracts_only_concrete_top_level_inputs(tmp_path):
+    wave = tmp_path / "goal.vcd"
+    header = """$scope module chip $end
+$var wire 2 ! data[1:0] $end
+$var wire 1 @ clk $end
+$scope module child $end
+$var wire 1 + clk $end
+$upscope $end
+$upscope $end
+$enddefinitions $end
+"""
+    widths = {"data": 2, "clk": 1}
+    wave.write_text(header + "#0\nb01 !\n0@\nx+\n#10\n1@\n#11\nb10 !\n#12\n")
+    assert input_events(wave, "chip", widths) == [
+        (0, {"clk": 0, "data": 1}), (10, {"clk": 1}), (11, {"data": 2}), (12, {})]
+    wave.write_text(header + "#0\nb0x !\n0@\n")
+    with pytest.raises(ValueError, match="concrete timed value"):
+        input_events(wave, "chip", widths)

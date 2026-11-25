@@ -10,6 +10,7 @@ from functools import lru_cache
 
 import z3
 
+from .mc_replay import write_replay
 from .mc_vdb import NativeDesign
 
 
@@ -231,9 +232,15 @@ def run_native(package, folder, design, reset, kind, predicate, executable):
             break
     status = ("fail" if outcomes[-1]["status"] == "fail" else
               "proved" if all(o["status"] == "proved" for o in outcomes) else "unknown")
-    (folder / "result.json").write_text(json.dumps(
-        dict(status=status, assertion=predicate.expression, source=predicate.location,
-             checks=outcomes, counterexample=witness), indent=2) + "\n")
+    report = dict(status=status, assertion=predicate.expression, source=predicate.location,
+                  checks=outcomes, counterexample=witness)
+    if witness:
+        try:
+            write_replay(folder / "replay.py", folder / witness, __package__, design, reset, predicate)
+            report["replay_script"] = "replay.py"
+        except (ValueError, OSError) as error:
+            report["replay_unavailable"] = str(error)
+    (folder / "result.json").write_text(json.dumps(report, indent=2) + "\n")
     return status
 
 
@@ -266,11 +273,12 @@ def _query(db, folder, design, reset, predicate, executable, current_edge, parti
         if reset
         else "set_opt -auto_reset off\n"
     )
+    inputs = [n for n, port in design["ports"].items() if port["direction"] == "input"]
     script = (
         f"read_design -format vdb -top {top} query.vdb\ndef_clk {design['clock']}\n"
         + init
         + "watch -net {"
-        + " ".join(dict.fromkeys([design["clock"], *predicate.ports,
+        + " ".join(dict.fromkeys([design["clock"], *inputs, *predicate.ports,
                                  *(net for bits in observed.values() for net in bits if net)]))
         + "}\nset_opt -time 60\nprove\nshow_prop -all -summary\n"
     )
@@ -299,8 +307,14 @@ class NativeResult:
 
     def describe(self):
         text = f"{self.name}: {self.status} (FormalMC VDB: {self.directory})"
-        witness = json.loads((self.directory / "result.json").read_text())["counterexample"]
-        return f"{text}\nCounterexample: {self.directory / witness}" if witness else text
+        report = json.loads((self.directory / "result.json").read_text())
+        if report["counterexample"]:
+            text += f"\nCounterexample: {self.directory / report['counterexample']}"
+        if "replay_script" in report:
+            text += f"\nPython replay: {self.directory / report['replay_script']}"
+        if "replay_unavailable" in report:
+            text += f"\nReplay unavailable: {report['replay_unavailable']}"
+        return text
 
 
 def check_native(design, checks, reset, directory, executable):
