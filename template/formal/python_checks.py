@@ -37,6 +37,22 @@ _COMPARE = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt,
             ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge}
 
 
+def _static_int(node):
+    """Evaluate constants and index offsets, without executing property code."""
+    if isinstance(node, ast.Constant) and type(node.value) is int:
+        return node.value
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+        return -_static_int(node.operand)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.LShift)):
+        left, right = _static_int(node.left), _static_int(node.right)
+        if isinstance(node.op, ast.LShift):
+            if not 0 <= right <= 4096:
+                raise ValueError("constant shift must be between 0 and 4096")
+            return left << right
+        return left + right if isinstance(node.op, ast.Add) else left - right
+    raise ValueError(f"expected a fixed integer, got {ast.unparse(node)}")
+
+
 def _expression(node, pins):
     if isinstance(node, ast.Name) and node.id in pins:
         # Native .value is an unsigned Python int. Reserve a sign bit so e.g.
@@ -55,13 +71,34 @@ def _expression(node, pins):
             return -z3.SignExt(1, _integer(value))
     if isinstance(node, ast.BinOp):
         left = _expression(node.left, pins)
-        right = _expression(node.right, pins)
         op = type(node.op)
+        if op is ast.Mod:
+            modulus = _static_int(node.right)
+            if modulus < 1 or modulus & (modulus - 1):
+                raise ValueError("unsigned wrapping requires a positive power-of-two modulus")
+            if modulus == 1:
+                return z3.BitVecVal(0, 1)
+            width = modulus.bit_length() - 1
+            value = _integer(left)
+            value = z3.SignExt(max(0, width - value.size()), value)
+            return z3.ZeroExt(1, z3.Extract(width - 1, 0, value))
+        if op in (ast.LShift, ast.RShift):
+            shift = _static_int(node.right)
+            if not 0 <= shift <= 4096:
+                raise ValueError("constant shift must be between 0 and 4096")
+            value = _integer(left)
+            if op is ast.LShift:
+                return z3.SignExt(shift, value) << shift
+            return value >> min(shift, value.size() - 1)
+        right = _expression(node.right, pins)
         if op in _BITOPS:
             return _BITOPS[op](*_align(left, right))
         if op in (ast.Add, ast.Sub):
             a, b = _align(left, right, extra=1)
             return a + b if op is ast.Add else a - b
+    if isinstance(node, ast.IfExp):
+        yes, no = _align(_expression(node.body, pins), _expression(node.orelse, pins))
+        return z3.If(_truth(_expression(node.test, pins)), yes, no)
     if isinstance(node, ast.Compare) and all(type(op) in _COMPARE for op in node.ops):
         left = _expression(node.left, pins)
         terms = []
@@ -89,16 +126,32 @@ class _DutReads(ast.NodeTransformer):
         self.globals = globals_
         self.aliases = {}
         self.bindings = {}
+        self.iterations = 0
 
     def visit_Attribute(self, node):
         if node.attr == "value":
             pin = node.value
             parts = []
-            while isinstance(pin, ast.Attribute):
-                parts.append(pin.attr)
+            indexed = False
+            while isinstance(pin, (ast.Attribute, ast.Subscript)):
+                if isinstance(pin, ast.Attribute):
+                    parts.append(pin.attr)
+                else:
+                    index = _static_int(self.visit(pin.slice))
+                    if index < 0:
+                        raise ValueError("DUT slot indices must be nonnegative")
+                    indexed = True
+                    parts.append(str(index))
                 pin = pin.value
             if parts and isinstance(pin, ast.Name) and pin.id == "dut":
-                name = ".".join(reversed(parts))
+                parts.reverse()
+                name = ".".join(parts)
+                if indexed:
+                    candidates = {name, "_".join(parts)}.intersection(self.ports)
+                    if len(candidates) > 1:
+                        raise ValueError(f"ambiguous indexed DUT port {name!r}")
+                    if candidates:
+                        name = candidates.pop()
                 if name not in self.ports:
                     raise ValueError(f"unknown DUT port {name!r}")
                 key = "dut." + name + ".value"
@@ -114,13 +167,48 @@ class _DutReads(ast.NodeTransformer):
             return ast.Constant(value)
         return node
 
-    def body(self, statements):
+    def body(self, statements, loops=()):
         normalized = []
         for stmt in statements:
+            if isinstance(stmt, ast.For):
+                call = stmt.iter
+                if (not isinstance(stmt.target, ast.Name) or stmt.orelse
+                        or not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name)
+                        or call.func.id != "range" or call.keywords or not 1 <= len(call.args) <= 3
+                        or "range" in self.globals or "range" in self.aliases):
+                    raise ValueError("formal for loops require a fixed built-in range(...)")
+                variable = stmt.target.id
+                if variable == "dut" or variable in self.globals or variable in dict(loops):
+                    raise ValueError(f"invalid formal loop variable {variable!r}")
+                bounds = [_static_int(self.visit(copy.deepcopy(arg))) for arg in call.args]
+                for index in range(*bounds):
+                    self.iterations += 1
+                    if self.iterations > 4096:
+                        raise ValueError("formal property exceeds 4096 loop iterations")
+                    self.aliases[variable] = ast.Constant(index)
+                    normalized.extend(self.body(copy.deepcopy(stmt.body), (*loops, (variable, index))))
+                continue
+            if isinstance(stmt, ast.If):
+                # Both branches start from the same locals. A conditional write
+                # is a mux when both paths define a value, including a held value.
+                stmt.test = self.visit(stmt.test)
+                entry = self.aliases.copy()
+                stmt.body = self.body(stmt.body, loops)
+                yes = self.aliases
+                self.aliases = entry
+                stmt.orelse = self.body(stmt.orelse, loops)
+                no = self.aliases
+                self.aliases = {key: yes[key] if yes[key] is no[key] else ast.IfExp(stmt.test, yes[key], no[key])
+                                for key in yes.keys() & no.keys()}
+                normalized.append(stmt)
+                continue
+            if loops and isinstance(stmt, (ast.Assert, ast.Expr)):
+                stmt.loop_indices = loops
             if not isinstance(stmt, ast.Assign):
                 normalized.append(self.visit(stmt))
                 continue
             if (len(stmt.targets) != 1 or not isinstance(stmt.targets[0], ast.Name)
+                    or stmt.targets[0].id in dict(loops)
                     or stmt.targets[0].id == "dut" or stmt.targets[0].id in self.globals):
                 raise ValueError("expected a local variable assignment in the formal test")
             expr = self.visit(stmt.value)
@@ -151,8 +239,10 @@ class _SampleReads(ast.NodeTransformer):
                              ast.Constant(self.bindings[node.id]), ast.Load())
 
 
-def edge_checks(fn, ports, *, dut_test=False, eventual_marker=None):
+def edge_checks(fn, ports, *, dut_test=False, eventual_marker=None, sample="across_edge"):
     """Read assert and cover statements without executing a symbolic Python if/assert."""
+    if sample not in ("before_edge", "across_edge"):
+        raise ValueError(f"unknown sampling mode {sample!r}")
     if not inspect.isfunction(fn) or fn.__code__.co_freevars:
         raise ValueError("pass a Python function whose only inputs are its port arguments")
     lines, start_line = inspect.getsourcelines(fn)
@@ -182,7 +272,7 @@ def edge_checks(fn, ports, *, dut_test=False, eventual_marker=None):
 
     def predicate(expr, label, kind, guards, statement=None):
         def evaluate(before, after):
-            pins = {key: (before if ports[pin]["direction"] == "input" else after)[pin]
+            pins = {key: (before if sample == "before_edge" or ports[pin]["direction"] == "input" else after)[pin]
                     for key, pin in bindings.items()}
             condition = _truth(_expression(expr, pins))
             if guards:
@@ -194,6 +284,7 @@ def edge_checks(fn, ports, *, dut_test=False, eventual_marker=None):
             references = {node.id for term in [expr, *(test for test, _ in guards)]
                           for node in ast.walk(term) if isinstance(node, ast.Name)}
             used = {key: pin for key, pin in bindings.items() if key in references}
+            evaluate.sample = sample
             evaluate.ports = sorted(set(used.values()))
             evaluate.location = f"{inspect.getsourcefile(fn)}:{start_line + statement.lineno - 1}"
             evaluate.expression = original_asserts[statement.lineno, statement.col_offset]
@@ -214,7 +305,7 @@ def edge_checks(fn, ports, *, dut_test=False, eventual_marker=None):
                     return None
                 pins = {}
                 for key, pin in used.items():
-                    phase = "inputs" if ports[pin]["direction"] == "input" else "after"
+                    phase = "inputs" if ports[pin]["direction"] == "input" else ("before" if sample == "before_edge" else "after")
                     pins[key] = z3.BitVecVal(row[phase][pin], ports[pin]["width"])
                 values = []
                 for operand in (expr.left, expr.comparators[0]):
@@ -240,7 +331,14 @@ def edge_checks(fn, ports, *, dut_test=False, eventual_marker=None):
                     if not isinstance(statement.msg, ast.Constant) or not isinstance(statement.msg.value, str):
                         raise ValueError("use a string literal as the assertion message")
                     label = statement.msg.value
-                checks.append(("assert", predicate(statement.test, label, "assert", guards, statement)))
+                indices = dict(getattr(statement, "loop_indices", ()))
+                if indices:
+                    if statement.msg is None:
+                        label = f"{fn.__name__}: {original_asserts[statement.lineno, statement.col_offset]}"
+                    label += " [" + ", ".join(f"{k}={v}" for k, v in indices.items()) + "]"
+                check = predicate(statement.test, label, "assert", guards, statement)
+                check.loop_indices = indices
+                checks.append(("assert", check))
                 continue
             if isinstance(statement, ast.Expr):
                 call = statement.value
@@ -258,7 +356,10 @@ def edge_checks(fn, ports, *, dut_test=False, eventual_marker=None):
                         and call.func.id not in names and fn.__globals__.get(call.func.id) is cover and len(call.args) == 2
                         and not call.keywords and isinstance(call.args[0], ast.Constant)
                         and isinstance(call.args[0].value, str)):
-                    checks.append(("cover", predicate(call.args[1], call.args[0].value, "cover", guards)))
+                    label = call.args[0].value
+                    if indices := getattr(statement, "loop_indices", ()):
+                        label += " [" + ", ".join(f"{k}={v}" for k, v in indices) + "]"
+                    checks.append(("cover", predicate(call.args[1], label, "cover", guards)))
                     continue
             raise ValueError(f"{fn.__name__}: expected assert or cover, got {ast.unparse(statement)}")
 

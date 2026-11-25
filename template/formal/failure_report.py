@@ -72,11 +72,15 @@ def assertion_report(result, predicate, design, package):
     ports = design["ports"]
     lines = [f"{predicate.location}  assert {predicate.expression}",
              f"Failed at rising edge {row['edge']} of {result.clock}"]
+    if indices := getattr(predicate, "loop_indices", {}):
+        lines.append("  " + ", ".join(f"{k}={v}" for k, v in indices.items()))
     outputs = []
     for name in predicate.ports:
         width = ports[name]["width"]
         if ports[name]["direction"] == "input":
             lines.append(f"  pre  {name} = {row['inputs'][name]:0{width}b}")
+        elif getattr(predicate, "sample", None) == "before_edge":
+            lines.append(f"  pre  {name} = {row['before'][name]:0{width}b}")
         else:
             outputs.append(name)
             lines.append(f"  post {name} = {row['after'][name]:0{width}b} (pre={row['before'][name]:0{width}b})")

@@ -11,11 +11,12 @@ from .python_checks import cover, edge_checks
 
 
 def prove(property_fn, *, backend="z3", depth=None, initial=None, assume=None,
-          log_dir=None, executable="FormalMC"):
+          log_dir=None, executable="FormalMC", sample="across_edge"):
     """Prove a Python DUT property independently of the test runner.
 
     Z3 defaults to six edges plus induction. log_dir captures failure traces.
     FormalMC VDB performs its own proof and retains its job, logs and native VCD.
+    With sample="before_edge", read outputs and inputs before the same rising edge.
     A single inferred asynchronous reset is asserted during initialization.
     """
     root = Path(__file__).parent
@@ -25,7 +26,9 @@ def prove(property_fn, *, backend="z3", depth=None, initial=None, assume=None,
     if len(resets) == 1:
         pin, idle = next(iter(resets.items()))
         reset = pin, 1 - idle
-    checks = edge_checks(property_fn, design["ports"], dut_test=True)
+    if backend == "formalmc-vdb" and sample != "across_edge":
+        raise ValueError("before_edge sampling is currently available on the Z3 backend")
+    checks = edge_checks(property_fn, design["ports"], dut_test=True, sample=sample)
     if backend == "formalmc-vdb":
         from .mc_native import check_native
 

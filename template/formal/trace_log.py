@@ -143,7 +143,15 @@ def record_failure(formal, predicate, result, model, directory, stem, history):
                        expression=predicate.expression, step=result.depth)]
         row = result.trace[-1]
         reads = [(pin, result.depth, row["after"][pin]) for pin in predicate.ports if pin in row["after"]]
-        if reads:
+        if getattr(predicate, "loop_indices", {}):
+            events[0]["loop_indices"] = predicate.loop_indices
+        if getattr(predicate, "sample", None) == "before_edge":
+            events[0]["sample"] = "before_edge"
+            for pin in predicate.ports:
+                phase = "inputs" if pin in row["inputs"] else "before"
+                events.append(dict(event="observation", port=pin, sample_step=result.depth,
+                                   phase="before", sample_value=row[phase][pin]))
+        elif reads:
             try:
                 top = formal.design["top"]
                 samples = model_samples(formal.model, top, model)

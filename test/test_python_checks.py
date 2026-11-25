@@ -141,3 +141,82 @@ $enddefinitions $end
     wave.write_text(header + "#0\nb0x !\n0@\n")
     with pytest.raises(ValueError, match="concrete timed value"):
         input_events(wave, "chip", widths)
+
+
+def test_fixed_width_and_indexed_loop_agree_with_native_python():
+    from types import SimpleNamespace
+
+    def prop(dut):
+        total = -1
+        for slot in range(2):
+            total = (total + (dut.bus[slot].value << 1)) % (1 << 3)
+            assert dut.resp[slot].value == total
+
+    ports = {f'{base}_{i}': {'width': 3, 'direction': direction}
+             for base, direction in [('bus', 'input'), ('resp', 'output')] for i in range(2)}
+    checks = edge_checks(prop, ports, dut_test=True, sample='before_edge')
+    for x in range(8):
+        for y in range(8):
+            for off_by_one in (0, 1):
+                bus = [x, y]
+                resp = [(-1 + 2*x) % 8, (-1 + 2*x + 2*y + off_by_one) % 8]
+                dut = SimpleNamespace(**{k: [SimpleNamespace(value=v) for v in values]
+                                         for k, values in [('bus', bus), ('resp', resp)]})
+                row = {f'{k}_{i}': v for k, values in [('bus', bus), ('resp', resp)] for i, v in enumerate(values)}
+                pre = {k: z3.BitVecVal(v, 3) for k, v in row.items()}
+                for i, (_, check) in enumerate(checks):
+                    holds = i == 0 or not off_by_one
+                    assert check.loop_indices == {'slot': i}
+                    assert f'[slot={i}]' in check.__name__
+                    assert z3.is_true(z3.simplify(check(pre, {}))) == holds
+                    if holds:
+                        exec(check.replay_check(), {'row': row})
+                    else:
+                        with pytest.raises(AssertionError):
+                            exec(check.replay_check(), {'row': row})
+                if off_by_one:
+                    with pytest.raises(AssertionError):
+                        prop(dut)
+                else:
+                    prop(dut)
+
+
+def test_rejects_dynamic_slot_and_range_and_missing_port():
+    def dynamic_range(dut):
+        for slot in range(dut.n.value):
+            assert dut.bus[slot].value == 0
+
+    def dynamic_slot(dut):
+        assert dut.bus[dut.n.value].value == 0
+
+    def missing_lane(dut):
+        for slot in range(3):
+            assert dut.bus[slot].value == 0
+
+    ports = {p: {'direction': 'input'} for p in ('n', 'bus_0', 'bus_1')}
+    for fn, message in [(dynamic_range, 'fixed integer'), (dynamic_slot, 'fixed integer'),
+                        (missing_lane, 'unknown DUT port')]:
+        with pytest.raises(ValueError, match=message):
+            edge_checks(fn, ports, dut_test=True)
+
+
+def test_guarded_loop_with_conditional_write_and_hold():
+    def prop(dut):
+        total = 0
+        if dut.enable.value:
+            for slot in range(1, -1, -1):
+                if dut.bus[slot].value:
+                    total = total + 1
+                assert dut.resp[slot].value == total
+        assert total == dut.count.value
+
+    names = ('enable', 'bus_1', 'bus_0', 'resp_1', 'resp_0', 'count')
+    ports = {p: {'direction': 'input'} for p in names}
+    checks = edge_checks(prop, ports, dut_test=True)
+    for enabled in (0, 1):
+        for x in (0, 1):
+            for y in (0, 1):
+                for error in (0, 1):
+                    values = (enabled, x, y, x, x+y, enabled*(x+y)+error)
+                    pins = {p: z3.BitVecVal(v, 3) for p, v in zip(names, values)}
+                    assert [z3.is_true(z3.simplify(ch(pins, {}))) for _, ch in checks] == [True, True, not error]

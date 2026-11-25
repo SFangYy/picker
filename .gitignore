@@ -3,6 +3,7 @@ example/
 !/example/
 /example/*
 !/example/FormalBIU/
+!/example/FormalLsqEnqCtrl/
 # Prerequisites
 *.d
 *.fst
