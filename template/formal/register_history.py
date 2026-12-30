@@ -143,7 +143,7 @@ def explain_reads(package, top, clock, samples, edge, reads):
             if samples(name, step) != value:
                 raise ValueError(f"checkpoint sample disagrees with post-edge {name} at {step}")
             events.append(dict(event="observation", port=name, sample_step=step,
-                               sample_value=value, checkpoint_step=edge, checkpoint_value=samples(name, edge)))
+                               sample_value=value, phase="after", checkpoint_step=edge, checkpoint_value=samples(name, edge)))
             events.extend(history.walk(name, step, seen))
     except (ImportError, OSError, ValueError, KeyError, RuntimeError) as exc:
         events.append(dict(event="unresolved", reason=str(exc)))

@@ -40,7 +40,10 @@ def pytest_runtest_makereport(item, call):
         path = item._request.getfixturevalue("tmp_path") / "picker-history.jsonl"
         wave = trace.dut._picker_waveform if trace.dut._picker_continuous_wave else None
         item.stash[_PENDING] = (path, events, wave, tuple(trace.dut._picker_clocks), edge, design)
-        report.sections.append(("Picker register history", str(path)))
+        package, _, _ = load_dut(item.config)
+        has_index = (Path(package.__file__).parent / "history_db.py").is_file()
+        detail = f"{path}\nPicker evidence: {path.with_suffix('.sqlite')}" if has_index else str(path)
+        report.sections.append(("Picker register history", detail))
     if report.when == "teardown" and _PENDING in item.stash:
         package, _, _ = load_dut(item.config)
         trace_log = import_module(".trace_log", package.__name__)

@@ -12,6 +12,7 @@ import z3
 
 from .register_history import WaveSamples, explain_reads, model_samples
 from .failure_report import assertion_report
+from .history_db import write_index
 
 
 @lru_cache(maxsize=128)
@@ -113,21 +114,40 @@ def capture_reads(trace, pin_type):
 
 def complete_simulation_history(path, events, wave, clocks, edge, design):
     """Resolve mismatched reads after the simulator has finished writing its wave."""
-    reads = [(r["port"], r["step"], r["value"]) for r in events
-             if r["event"] == "pin_read" and r["mismatch"]]
+    checkpoint = next(r for r in events if r["event"] == "checkpoint")
+    checkpoint.update(backend=events[0]["backend"], nodeid=events[0]["nodeid"],
+                      clocks=list(clocks), wave=str(wave) if wave else None)
+    reads = [(i, r) for i, r in enumerate(events, 1) if r["event"] == "pin_read" and r["mismatch"]]
     if reads:
         try:
             if not wave or clocks != (design["clock"],):
                 raise ValueError("need a continuous waveform and one bound design clock")
             samples = WaveSamples(wave, design["top"], clocks[0], edge)
-            events.extend(explain_reads(Path(__file__).parent, design["top"], clocks[0], samples.value, edge, reads))
+            for i, r in reads:
+                extend_history(events, design["top"], clocks[0], samples.value, edge,
+                               (r["port"], r["step"], r["value"]), i)
         except (ImportError, OSError, ValueError, RuntimeError) as exc:
             events.append(dict(event="unresolved", reason=str(exc)))
     write_history(path, events)
 
 
+def extend_history(events, top, clock, samples, edge, read, parent):
+    # Keep the entire transitive RTL slice attached to its own sampled observation.
+    for row in explain_reads(Path(__file__).parent, top, clock, samples, edge, [read]):
+        events.append(dict(row, parent_id=parent))
+        if row["event"] == "observation":
+            parent = len(events)
+
+
 def write_history(path, events):
+    checkpoint = None
+    for i, event in enumerate(events, 1):
+        if event["event"] == "checkpoint":
+            checkpoint = i
+        elif checkpoint is not None:
+            event.setdefault("parent_id", checkpoint)
     path.write_text("".join(json.dumps(event, ensure_ascii=False) + "\n" for event in events))
+    write_index(path.with_suffix(".sqlite"), events)
 
 
 def record_failure(formal, predicate, result, model, directory, stem, history):
@@ -151,15 +171,21 @@ def record_failure(formal, predicate, result, model, directory, stem, history):
                 phase = "inputs" if pin in row["inputs"] else "before"
                 events.append(dict(event="observation", port=pin, sample_step=result.depth,
                                    phase="before", sample_value=row[phase][pin]))
-        elif reads:
+        else:
+            for pin in predicate.ports:
+                if pin in row["inputs"]:
+                    events.append(dict(event="observation", port=pin, sample_step=result.depth,
+                                       phase="before", sample_value=row["inputs"][pin]))
+        if reads and getattr(predicate, "sample", None) != "before_edge":
             try:
                 top = formal.design["top"]
                 samples = model_samples(formal.model, top, model)
-                events.extend(explain_reads(root, top, result.clock, samples, result.depth, reads))
+                for read in reads:
+                    extend_history(events, top, result.clock, samples, result.depth, read, 1)
             except (ValueError, z3.Z3Exception) as exc:
                 events.append(dict(event="unresolved", reason=str(exc)))
         path = directory / (stem + "-history.jsonl")
         write_history(path, events)
-        report += f"\nRegister history: {path}"
+        report += f"\nRegister history: {path}\nPicker evidence: {path.with_suffix('.sqlite')}"
     log.write_text(report + "\n")
     return f"{report}\nFailure log: {log}\nReplay JSON: {witness}"

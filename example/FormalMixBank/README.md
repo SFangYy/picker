@@ -18,3 +18,20 @@ PYTHONPATH="$PWD/integrations/pytest:$out" python -m pytest -q example/FormalMix
 仿真路径通过 Python 读端口的源码位置和返回元组的对象身份，将延迟比较连回采样，保留最近 512 个受支持的采样。当前支持两个局部变量的平坦整数元组相等比较，元组元素从直接的 `.value` 或 `int(...value)` 读取。需要 CPython 3.11+、空闲的 Python profiler、由单个 DUT fixture 注册的时钟，以及从开始连续记录的内部波形。本例在下降沿驱动，在上升沿前后取样。运行时只沿失配端口的依赖查询波形。
 
 对带 `@pytest.mark.formal` 的逐沿断言，同一开关会在出现可达反例时输出 `picker-failure-*-history.jsonl`。它从断言和分支引用的输出出发，在导致失败的那个 Z3 模型中读取内部值。两条路径共用赋值索引及回查逻辑，支持平坦单时钟 always_ff、整寄存器非阻塞赋值、嵌套 if/else、直接别名和部分整型运算。回查沿数据操作数递归，记录每个分支条件在该沿的值。缺少可读信号、支持的写入点或核对值时，日志记录 `unresolved`。
+
+
+启用历史记录时，每次失败同时生成可独立查询的 SQLite 索引。原始波形和 JSONL 仍可用于核对。在导出包的 Python 环境中逐级查询，例如：
+
+```python
+from MixBank.history_db import query
+
+db = "results/test_delayed_readback_3_0/picker-history.sqlite"
+checkpoint, = query(db)["events"]
+reads = query(db, checkpoint["id"])["events"]
+wrong = next(row for row in reads if row.get("mismatch"))
+observation, = query(db, wrong["id"])["events"]
+writes = [row for row in query(db, observation["id"])["events"]
+          if row["event"] == "register_write"]
+```
+
+每个 ID 标识这一份历史中的事件；参数 limit 和 offset 用于分页。重现本例时可把 --basetemp 指向工作区里的新目录 results。为 UCAgent 设置 PICKER_FORMAL_RUNTIME 为可信 Picker 安装的 template/formal 绝对路径后，在 UnitTest 或 Python Formal 工作流中用 PickerHistory 执行同样的查询。
