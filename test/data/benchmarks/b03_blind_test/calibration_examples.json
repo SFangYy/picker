@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "methodology": "For each CK identify the guard, sample phase, expected behavior and bit widths. Check both positive and negative cases; exercise the guard after reset and test a deliberately incorrect observation. Generate one complete property per original CK, even if it contains multiple assertions. Examples are public and excluded from scoring.",
+  "examples": [
+    {
+      "id": "public.counter.wrap",
+      "public_calibration_example": true,
+      "spec": "A three-bit down counter decrements modulo eight on an enabled rising edge outside reset.",
+      "signal_interface": [
+        {"name": "clk", "width": 1, "direction": "input", "signed": false},
+        {"name": "reset", "width": 1, "direction": "input", "signed": false},
+        {"name": "enable", "width": 1, "direction": "input", "signed": false},
+        {"name": "value", "width": 3, "direction": "output", "signed": false}
+      ],
+      "sampling_and_assumptions": {"phase": "after_edge", "clock": "posedge clk", "reset": "Synchronous active-high; initializes value to zero.", "environment": "Start with reset edge; then deassert reset. No reset on the checked edge."},
+      "worked_example": "On the first enabled edge after reset the observed successor is 7. An implementation that saturates at zero fails this test. Enumerate all eight old values with enable=1; independently check (old + 7) % 8.",
+      "solutions": {
+        "sva": "assert property (@(posedge clk) (!reset && enable) |=> value == ($past(value) - 3'd1));",
+        "python_basic": "def decrement(dut):\n    if not before(dut.reset) and before(dut.enable):\n        assert dut.value == (before(dut.value) + 7) % 8\n",
+        "python_enhanced_diag": "def decrement(dut):\n    if not before(dut.reset) and before(dut.enable):\n        assert dut.value == (before(dut.value) + 7) % 8\n"
+      }
+    },
+    {
+      "id": "public.temperature.signed_limit",
+      "public_calibration_example": true,
+      "spec": "When measurement_valid is asserted, cold indicates whether the signed eight-bit measurement is strictly less than signed minus five.",
+      "signal_interface": [
+        {"name": "clk", "width": 1, "direction": "input", "signed": false},
+        {"name": "reset", "width": 1, "direction": "input", "signed": false},
+        {"name": "measurement_valid", "width": 1, "direction": "input", "signed": false},
+        {"name": "measurement", "width": 8, "direction": "input", "signed": true},
+        {"name": "cold", "width": 1, "direction": "output", "signed": false}
+      ],
+      "sampling_and_assumptions": {"phase": "before_edge", "clock": "posedge clk", "reset": "Synchronous active-high; check outside reset.", "environment": "After reset, every signed eight-bit measurement is allowed."},
+      "worked_example": "Exercise encodings 250, 251 and 252, corresponding to -6, -5 and -4. The expected cold flags are 1, 0 and 0. Unsigned comparison or inclusive comparison fails at least one case.",
+      "solutions": {
+        "sva": "assert property (@(posedge clk) (!reset && measurement_valid) |-> (cold == ($signed(measurement) < -8'sd5)));",
+        "python_basic": "def cold_limit(dut):\n    if not dut.reset and dut.measurement_valid:\n        assert dut.cold == (dut.measurement < -5)\n",
+        "python_enhanced_diag": "def cold_limit(dut):\n    if not dut.reset and dut.measurement_valid:\n        assert dut.cold == (dut.measurement < -5)\n"
+      }
+    }
+  ]
+}

@@ -1,0 +1,2842 @@
+{
+  "schema_version": 1,
+  "evaluation_only_isolated": true,
+  "items": [
+    {
+      "id": "b03.biu.write_mask",
+      "module": "BIU",
+      "ck_id": "biu.write_mask",
+      "category": "payload",
+      "spec": "For a valid write, the bus byte enables select exactly the addressed bytes in the 32-bit word. Size encodes 1, 2 or 4 bytes as 0, 1 or 2.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "cmd_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "cmd_write",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "cmd_size",
+          "width": 2,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "cmd_addr",
+          "width": 32,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "bus_mask",
+          "width": 4,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Post-reset; aligned writes only, size at most 2."
+      },
+      "independent_reference": "Oracle enumerates byte lanes j=0..3 and sets lane j iff addr mod 4 <= j < addr mod 4 + 2**size, checking all four lanes.",
+      "antecedent_reachability": "After reset drive valid write, size=1, addr=0x102; upper two lanes selected.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "MASK_FULL: enables every lane for the halfword at address 0x102; reports 15 instead of 12."
+        }
+      ]
+    },
+    {
+      "id": "b03.biu.read_mask",
+      "module": "BIU",
+      "ck_id": "biu.read_mask",
+      "category": "payload",
+      "spec": "Valid read transactions drive no write byte enables.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "cmd_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "cmd_write",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "bus_mask",
+          "width": 4,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Post-reset; commands may be reads or writes."
+      },
+      "independent_reference": "Oracle compares all four mask bits with zero for read requests only.",
+      "antecedent_reachability": "First active cycle drive cmd_valid=1, cmd_write=0.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "MASK_READ_ONE: drives lane zero on the read, mask 1."
+        }
+      ]
+    },
+    {
+      "id": "b03.biu.address_hold",
+      "module": "BIU",
+      "ck_id": "biu.address_hold",
+      "category": "temporal",
+      "spec": "An offered bus command that is blocked retains its address on the next sample, even when the sink becomes ready, as long as reset is inactive.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "cmd_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "cmd_ready",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        },
+        {
+          "name": "cmd_addr",
+          "width": 32,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "bus_valid",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        },
+        {
+          "name": "bus_ready",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "bus_addr",
+          "width": 32,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "next_before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Upstream obeys valid/ready; an outstanding bus command may be stalled; no cancellation."
+      },
+      "independent_reference": "Save prior offered address on bus_valid and not bus_ready; compare successor bus_addr with saved word, ignoring next ready.",
+      "antecedent_reachability": "After reset accept an upstream command with address 0x100, then hold bus_ready=0 for one edge and sample next cycle.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "ADDR_ADVANCE: advances address from 0x100 to 0x104 during the blocked edge."
+        }
+      ]
+    },
+    {
+      "id": "b03.biu.response_owner",
+      "module": "BIU",
+      "ck_id": "biu.response_owner",
+      "category": "routing",
+      "spec": "Each valid bus response is delivered exclusively to its recorded owner: 0 for LSU, 1 for IFU.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "rsp_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "rsp_owner",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "rsp_data",
+          "width": 32,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "lsu_rsp_valid",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        },
+        {
+          "name": "ifu_rsp_valid",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Post-reset; owner input is the transaction tag from the fabric; unsolicited responses forbidden."
+      },
+      "independent_reference": "Oracle uses a two-case owner table and compares the two recipient valid bits jointly.",
+      "antecedent_reachability": "After reset issue an IFU read and return rsp_valid=1 with rsp_owner=1.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "RSP_BROADCAST: asserts both recipient valid bits for the IFU response."
+        }
+      ]
+    },
+    {
+      "id": "b03.biu.response_payload",
+      "module": "BIU",
+      "ck_id": "biu.response_payload",
+      "category": "payload",
+      "spec": "The response payload is passed unchanged on each client response handshake.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "rsp_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "rsp_data",
+          "width": 32,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "client_rsp_valid",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        },
+        {
+          "name": "client_rsp_data",
+          "width": 32,
+          "direction": "output",
+          "signed": false
+        },
+        {
+          "name": "client_rsp_ready",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Post-reset; an in-order fabric provides a pending response, client_rsp_valid implies rsp_valid; delivery means client_rsp_valid and client_rsp_ready."
+      },
+      "independent_reference": "For every delivery compare the 32 individual bits with the simultaneously observed fabric payload.",
+      "antecedent_reachability": "Return 0x80000001 for a pending read with client ready and delivery valid.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "RSP_TRUNC: clears bit 31 on delivery of 0x80000001."
+        }
+      ]
+    },
+    {
+      "id": "b03.biu.response_error",
+      "module": "BIU",
+      "ck_id": "biu.response_error",
+      "category": "error",
+      "spec": "A delivered response preserves the fabric error flag, including successful responses.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "rsp_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "rsp_error",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "client_rsp_valid",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        },
+        {
+          "name": "client_rsp_error",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Post-reset; each client response offer corresponds to a valid fabric response; delivery means client_rsp_valid in this always-ready interface."
+      },
+      "independent_reference": "Oracle uses two entries: success maps to 0, failure maps to 1.",
+      "antecedent_reachability": "Issue read after reset then return a valid error response and deliver it.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "RSP_NOERR: always reports success despite rsp_error=1."
+        }
+      ]
+    },
+    {
+      "id": "b03.biu.outstanding_limit",
+      "module": "BIU",
+      "ck_id": "biu.outstanding_limit",
+      "category": "capacity",
+      "spec": "At most four transactions can be outstanding; at the limit a command cannot be admitted unless capacity is released on that edge.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "cmd_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "cmd_ready",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        },
+        {
+          "name": "outstanding",
+          "width": 3,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Post-reset; no simultaneous completion in this checkpoint; fabric can stall arbitrarily."
+      },
+      "independent_reference": "For legal traces with no completion, check outstanding<=4 and suppress readiness when outstanding is four.",
+      "antecedent_reachability": "Accept four commands after reset with no responses, then present a fifth.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "CREDIT_FIVE: ready remains asserted for the fifth command."
+        }
+      ]
+    },
+    {
+      "id": "b03.biu.completion_credit",
+      "module": "BIU",
+      "ck_id": "biu.completion_credit",
+      "category": "state",
+      "spec": "A completed response with no new request removes one outstanding transaction.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "rsp_fire",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "cmd_fire",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "outstanding",
+          "width": 3,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "after_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Post-reset; response fires only with a pending request; no new request at checked edge."
+      },
+      "independent_reference": "Record outstanding at edge entry; at response-only edge compare the observed successor with integer predecessor.",
+      "antecedent_reachability": "Issue two commands, finish one (rsp_fire=1, cmd_fire=0).",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "CREDIT_HOLD: leaves outstanding at 2 rather than 1."
+        }
+      ]
+    },
+    {
+      "id": "b03.biu.reset_credit",
+      "module": "BIU",
+      "ck_id": "biu.reset_credit",
+      "category": "reset",
+      "spec": "Reset clears all transaction accounting even if a handshake is attempted on the reset edge.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "cmd_fire",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "rsp_fire",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "outstanding",
+          "width": 3,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "after_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Later reset allowed; reset dominates traffic."
+      },
+      "independent_reference": "On any reset edge compare successor credit usage to the empty transaction set cardinality.",
+      "antecedent_reachability": "Issue one request after initial reset, then assert reset while cmd_fire=1.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "CREDIT_RESET_LATE: preserves previous outstanding count of 1 on reset."
+        }
+      ]
+    },
+    {
+      "id": "b03.biu.idle_response",
+      "module": "BIU",
+      "ck_id": "biu.idle_response",
+      "category": "safety",
+      "spec": "In the absence of a valid fabric response no response may be advertised to either client.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "rsp_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "lsu_rsp_valid",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        },
+        {
+          "name": "ifu_rsp_valid",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Post-reset; unbuffered response path."
+      },
+      "independent_reference": "Compare concatenated client response valid bits to binary 00 whenever fabric response is absent.",
+      "antecedent_reachability": "After reset leave rsp_valid=0 on an idle cycle.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "IDLE_FALSE_RSP: raises IFU valid with no fabric response."
+        }
+      ]
+    },
+    {
+      "id": "b03.fifo.empty_stall",
+      "module": "FIFO",
+      "ck_id": "fifo.empty_stall",
+      "category": "handshake",
+      "spec": "An empty registered FIFO must not advertise valid output when no enqueue is offered, even if the consumer waits.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "enq_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "deq_ready",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "empty",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        },
+        {
+          "name": "deq_valid",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Depth four, no fall-through; post-reset; empty flag represents abstract queue emptiness."
+      },
+      "independent_reference": "At an empty sample with no producer valid and consumer ready, require deq_valid=0.",
+      "antecedent_reachability": "Immediately after reset set enq_valid=0 and deq_ready=1.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "EMPTY_PHANTOM: asserts deq_valid on the idle empty queue."
+        }
+      ]
+    },
+    {
+      "id": "b03.fifo.full_reject",
+      "module": "FIFO",
+      "ck_id": "fifo.full_reject",
+      "category": "handshake",
+      "spec": "A producer attempt while the four-entry queue is full and the consumer is not ready raises a registered overflow pulse and leaves all previously queued bytes intact. The rejected byte must not appear in a subsequent drain.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "enq_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "enq_data",
+          "width": 8,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "deq_ready",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "enq_ready",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        },
+        {
+          "name": "overflow",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        },
+        {
+          "name": "deq_valid",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        },
+        {
+          "name": "deq_data",
+          "width": 8,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "next_before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Depth four; overflow is a registered one-cycle pulse. Fill by four accepted pushes, attempt a fifth with no dequeue, then drain with no new pushes or reset. Inspect overflow at the next pre-edge sample and all four accepted drain samples."
+      },
+      "independent_reference": "Keep a list of the four accepted bytes; ignore the refused write. Compare the successor overflow pulse with one and the four drain observations with the unchanged list in order; require valid on each drain.",
+      "antecedent_reachability": "Push 1,2,3,4 with no pops; attempt byte 9 with deq_ready=0; observe overflow then drain four entries without new writes.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "REJECT_OVERWRITE: raises overflow correctly but overwrites the fourth stored byte with 9; drain is 1,2,3,9 instead of 1,2,3,4."
+        }
+      ]
+    },
+    {
+      "id": "b03.fifo.reset_recovery",
+      "module": "FIFO",
+      "ck_id": "fifo.reset_recovery",
+      "category": "reset",
+      "spec": "Reset clears registered rejection-event flags even when producer or consumer requests are present.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "enq_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "deq_ready",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "overflow",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        },
+        {
+          "name": "underflow",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "after_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Depth four; later reset permitted; rejection events are pulses; reset dominates events."
+      },
+      "independent_reference": "On reset edge both registered error flags must be zero, independently of incoming traffic.",
+      "antecedent_reachability": "After reset attempt to pop an empty FIFO to set underflow, then reset again with deq_ready=1.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "RESET_EVENT: leaves underflow set after reset."
+        }
+      ]
+    },
+    {
+      "id": "b03.fifo.backpressure_stability",
+      "module": "FIFO",
+      "ck_id": "fifo.backpressure_stability",
+      "category": "temporal",
+      "spec": "A valid unread head remains offered through a stall; its payload may not change until consumed.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "deq_ready",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "enq_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "deq_valid",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        },
+        {
+          "name": "deq_data",
+          "width": 8,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "next_before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Depth four; no reset across the checked pair; any concurrent enqueue must obey input handshake."
+      },
+      "independent_reference": "Save valid, data at a stalled head; on next sample require valid and identical saved octet regardless of next readiness.",
+      "antecedent_reachability": "Push 0xA5 after reset; observe valid with deq_ready=0 for one edge, then sample again.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "STALL_DROP: clears deq_valid on a blocked head with data 0xA5."
+        }
+      ]
+    },
+    {
+      "id": "b03.fifo.single_entry_latency",
+      "module": "FIFO",
+      "ck_id": "fifo.single_entry_latency",
+      "category": "temporal",
+      "spec": "An accepted enqueue into an empty registered queue becomes available at the next pre-edge sample.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "enq_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "enq_ready",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        },
+        {
+          "name": "deq_ready",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "deq_valid",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        },
+        {
+          "name": "enq_data",
+          "width": 8,
+          "direction": "input",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "next_before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Depth four; empty immediately after reset; check first accepted enqueue with no dequeue and no later reset."
+      },
+      "independent_reference": "Use a one-edge availability deadline following first acceptance; require valid at successor sample.",
+      "antecedent_reachability": "At edge 2 enqueue byte 0x5A with deq_ready=0 and enq_ready=1; check before edge 3.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "LATE_VALID: waits an additional cycle before advertising the entry."
+        }
+      ]
+    },
+    {
+      "id": "b03.fifo.almost_full",
+      "module": "FIFO",
+      "ck_id": "fifo.almost_full",
+      "category": "capacity",
+      "spec": "The high-watermark indication is asserted exactly when at least three of four entries are occupied.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "enq_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "deq_ready",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "level",
+          "width": 3,
+          "direction": "output",
+          "signed": false
+        },
+        {
+          "name": "almost_full",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Depth four; level is the exported occupancy observation; post-reset."
+      },
+      "independent_reference": "Compare almost_full against a lookup indexed by level: 0,0,0,1,1 for legal levels 0..4.",
+      "antecedent_reachability": "Accept three pushes with no pops after reset, then sample level=3.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "WATERMARK_LATE: asserts only at level=4, missing level=3."
+        }
+      ]
+    },
+    {
+      "id": "b03.fifo.almost_empty",
+      "module": "FIFO",
+      "ck_id": "fifo.almost_empty",
+      "category": "capacity",
+      "spec": "The low-watermark indication is asserted for zero or one occupied entry and deasserted otherwise.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "enq_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "deq_ready",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "level",
+          "width": 3,
+          "direction": "output",
+          "signed": false
+        },
+        {
+          "name": "almost_empty",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Depth four; level is the exported occupancy observation; post-reset."
+      },
+      "independent_reference": "Lookup for levels zero through four yields 1,1,0,0,0.",
+      "antecedent_reachability": "Push one byte after reset, then sample level=1.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "WATERMARK_EMPTY_ONLY: returns 0 at level=1."
+        }
+      ]
+    },
+    {
+      "id": "b03.fifo.underflow_event",
+      "module": "FIFO",
+      "ck_id": "fifo.underflow_event",
+      "category": "error",
+      "spec": "The registered underflow pulse records an attempted read of an empty queue; it clears on the next non-rejected edge.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "deq_ready",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "enq_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "empty",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        },
+        {
+          "name": "underflow",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "after_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Depth four; no fall-through; consumer ready denotes an attempt for diagnostic purposes; post-reset."
+      },
+      "independent_reference": "Compute the event from prior empty and consumer attempt, without using successor empty.",
+      "antecedent_reachability": "After reset attempt a read with enq_valid=0, then stop attempting on the next edge.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "UNDERFLOW_STICKY: keeps the error asserted after the consumer stops."
+        }
+      ]
+    },
+    {
+      "id": "b03.fifo.flush_discard",
+      "module": "FIFO",
+      "ck_id": "fifo.flush_discard",
+      "category": "control",
+      "spec": "A synchronous flush discards all queued entries and has priority over concurrent transfers.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "flush",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "enq_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "deq_ready",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "empty",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "after_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Depth four; flush distinct from reset; no reset on checked edge."
+      },
+      "independent_reference": "Clear a software queue on flush before processing transfers; observed empty must represent the resulting empty list.",
+      "antecedent_reachability": "Push two entries then assert flush while enq_valid=1 and deq_ready=0.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "FLUSH_PUSH_WINS: retains the simultaneous producer entry after flush."
+        }
+      ]
+    },
+    {
+      "id": "b03.fifo.peek_nonconsuming",
+      "module": "FIFO",
+      "ck_id": "fifo.peek_nonconsuming",
+      "category": "state",
+      "spec": "Peeking without a transfer does not change the number of stored entries.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "peek",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "deq_ready",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "enq_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "level",
+          "width": 3,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "next_before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Depth four; no producer valid, dequeue ready or reset at checked edge; peek is a sideband read request."
+      },
+      "independent_reference": "Take level before the edge and compare it to next level when only peek is requested.",
+      "antecedent_reachability": "Push two entries after reset; drive peek=1, deq_ready=0, enq_valid=0 for one edge.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "PEEK_POP: reported level drops from 2 to 1 on the peek."
+        }
+      ]
+    },
+    {
+      "id": "b03.lsqenqctrl.load_capacity",
+      "module": "LsqEnqCtrl",
+      "ck_id": "lsqenqctrl.load_capacity",
+      "category": "capacity",
+      "spec": "A group of load requests can be accepted exactly when the load queue has space for every load.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "load_count",
+          "width": 3,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "lq_free",
+          "width": 4,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "load_ready",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Load group contains one to four loads; store resources are unconstrained and irrelevant; no flush."
+      },
+      "independent_reference": "Compare integer free-slot count to group cardinality.",
+      "antecedent_reachability": "After reset reserve all but two LQ entries; present three loads.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "LQ_ONE_FREE: grants whenever any space exists, including free=2 and count=3."
+        }
+      ]
+    },
+    {
+      "id": "b03.lsqenqctrl.store_capacity",
+      "module": "LsqEnqCtrl",
+      "ck_id": "lsqenqctrl.store_capacity",
+      "category": "capacity",
+      "spec": "A nonempty group of stores can be accepted exactly when enough store slots remain.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "store_count",
+          "width": 3,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "sq_free",
+          "width": 4,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "store_ready",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "One to four stores per group; no flush or concurrent frees."
+      },
+      "independent_reference": "Oracle compares capacity against request size in ordinary unsigned integers.",
+      "antecedent_reachability": "Occupy all but one SQ slot, request two stores.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "SQ_ANY_FREE: accepts the two stores with just one free entry."
+        }
+      ]
+    },
+    {
+      "id": "b03.lsqenqctrl.atomic_group",
+      "module": "LsqEnqCtrl",
+      "ck_id": "lsqenqctrl.atomic_group",
+      "category": "handshake",
+      "spec": "For a valid mixed group, admission readiness is asserted exactly when both queues can accommodate all of their requests.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "group_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "load_ready",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "store_ready",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "group_ready",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Post-reset; group valid contains at least one load and one store; no downstream gating."
+      },
+      "independent_reference": "Use the four-entry truth table for the two resource readiness flags.",
+      "antecedent_reachability": "Present mixed group with load_ready=1 and store_ready=0.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "GROUP_OR: advertises ready with only the load resource available."
+        }
+      ]
+    },
+    {
+      "id": "b03.lsqenqctrl.load_release",
+      "module": "LsqEnqCtrl",
+      "ck_id": "lsqenqctrl.load_release",
+      "category": "state",
+      "spec": "Retiring loads restores one free entry per retirement when no allocations occur.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "load_retire",
+          "width": 2,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "load_accept",
+          "width": 2,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "lq_free",
+          "width": 4,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "after_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "LQ capacity 8; retire count not above occupied entries; reset inactive; load_accept=0 at checked edge."
+      },
+      "independent_reference": "Represent allocated slots as a multiset, delete the retiring entries and compare capacity minus remaining cardinality.",
+      "antecedent_reachability": "Allocate three loads then retire two without acceptance (free goes from 5 to 7).",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "LQ_RELEASE_ONE: increments free by one on a two-retirement edge."
+        }
+      ]
+    },
+    {
+      "id": "b03.lsqenqctrl.store_release",
+      "module": "LsqEnqCtrl",
+      "ck_id": "lsqenqctrl.store_release",
+      "category": "state",
+      "spec": "Retiring stores restores every released store slot when no stores are accepted.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "store_retire",
+          "width": 2,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "store_accept",
+          "width": 2,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "sq_free",
+          "width": 4,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "after_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "SQ capacity 8; retire count at most number allocated; store_accept=0; no reset."
+      },
+      "independent_reference": "Delete retired store tokens from an eight-slot occupancy ledger and compare the free count.",
+      "antecedent_reachability": "Allocate four stores then retire three without acceptance.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "SQ_RELEASE_ONE: restores only one slot when retiring three."
+        }
+      ]
+    },
+    {
+      "id": "b03.lsqenqctrl.flush_cancel",
+      "module": "LsqEnqCtrl",
+      "ck_id": "lsqenqctrl.flush_cancel",
+      "category": "control",
+      "spec": "A flush prevents any new allocations from the incoming group.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "flush",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "group_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "load_accept",
+          "width": 3,
+          "direction": "output",
+          "signed": false
+        },
+        {
+          "name": "store_accept",
+          "width": 3,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Post-reset; a valid allocated group would otherwise fit; no replay on the same cycle."
+      },
+      "independent_reference": "Under flush both accepted counts must equal the cardinality of the empty set.",
+      "antecedent_reachability": "After reset present valid mixed group while asserting flush.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "FLUSH_STORE_LEAK: reports one accepted store during flush."
+        }
+      ]
+    },
+    {
+      "id": "b03.lsqenqctrl.load_no_store",
+      "module": "LsqEnqCtrl",
+      "ck_id": "lsqenqctrl.load_no_store",
+      "category": "classification",
+      "spec": "A valid load-only lane is classified as a load and never as a store.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "req_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "req_is_load",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "load_request",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        },
+        {
+          "name": "store_request",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Lane represents exactly one memory operation; no atomic read-modify-write."
+      },
+      "independent_reference": "For valid load-only opcode the classification pair must be (1,0).",
+      "antecedent_reachability": "After reset present one valid load-only operation.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "CLASS_BOTH: asserts both request types for a load-only lane."
+        }
+      ]
+    },
+    {
+      "id": "b03.lsqenqctrl.invalid_lane",
+      "module": "LsqEnqCtrl",
+      "ck_id": "lsqenqctrl.invalid_lane",
+      "category": "classification",
+      "spec": "An invalid lane must not contribute a request regardless of its operation bits.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "req_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "req_is_load",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "load_request",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        },
+        {
+          "name": "store_request",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Post-reset; invalid lane payload is unconstrained."
+      },
+      "independent_reference": "On invalid lane compare the two classification bits to zero.",
+      "antecedent_reachability": "Drive req_valid=0, req_is_load=1 on first active cycle.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "INVALID_LOAD: continues to request an LQ entry from stale payload."
+        }
+      ]
+    },
+    {
+      "id": "b03.lsqenqctrl.replay_tag",
+      "module": "LsqEnqCtrl",
+      "ck_id": "lsqenqctrl.replay_tag",
+      "category": "payload",
+      "spec": "An admitted replay request reappears with its original tag at the next pre-edge sample.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "replay_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "replay_ready",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        },
+        {
+          "name": "replay_tag",
+          "width": 6,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "out_valid",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        },
+        {
+          "name": "out_tag",
+          "width": 6,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "next_before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Dedicated one-cycle replay channel; no flush/reset over pair; output sink always ready."
+      },
+      "independent_reference": "Queue a tag on replay handshake and compare the successor valid and tag against the one queued record.",
+      "antecedent_reachability": "After reset handshake replay_tag=37 with replay_ready=1.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "REPLAY_TAG_ZERO: produces a valid replay with tag 0 instead of 37."
+        }
+      ]
+    },
+    {
+      "id": "b03.lsqenqctrl.reset_free",
+      "module": "LsqEnqCtrl",
+      "ck_id": "lsqenqctrl.reset_free",
+      "category": "reset",
+      "spec": "Reset makes all eight load slots and all eight store slots available regardless of pending requests.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "group_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "lq_free",
+          "width": 4,
+          "direction": "output",
+          "signed": false
+        },
+        {
+          "name": "sq_free",
+          "width": 4,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "after_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Both queues depth eight; later reset allowed and dominates admission."
+      },
+      "independent_reference": "Reset the two independent occupancy sets and compare their remaining capacity.",
+      "antecedent_reachability": "Allocate one load and two stores then reset with group_valid=1.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "RESET_SQ_7: initializes store free count to seven."
+        }
+      ]
+    },
+    {
+      "id": "b03.dispatch.flush_suppress",
+      "module": "Dispatch",
+      "ck_id": "dispatch.flush_suppress",
+      "category": "control",
+      "spec": "A flush suppresses queue offers for the current instruction.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "flush",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "uop_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "queue_valid",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Post-reset; valid instruction payload may be arbitrary."
+      },
+      "independent_reference": "When flush asserted require zero output offer even with input valid.",
+      "antecedent_reachability": "Present valid instruction during flush.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "FLUSH_OFFER: forwards valid during flush."
+        }
+      ]
+    },
+    {
+      "id": "b03.dispatch.payload_pc",
+      "module": "Dispatch",
+      "ck_id": "dispatch.payload_pc",
+      "category": "payload",
+      "spec": "An offered queue entry carries the original instruction PC without modification.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "uop_pc",
+          "width": 32,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "queue_valid",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        },
+        {
+          "name": "queue_pc",
+          "width": 32,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Post-reset; unbuffered lane; input PC stable during offer."
+      },
+      "independent_reference": "For a queue offer compare the four bytes of queue_pc with the input PC bytes.",
+      "antecedent_reachability": "Offer an instruction with PC=0x80000004.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "PC_TRUNC: drops high address bit from the offered PC."
+        }
+      ]
+    },
+    {
+      "id": "b03.dispatch.payload_rob",
+      "module": "Dispatch",
+      "ck_id": "dispatch.payload_rob",
+      "category": "payload",
+      "spec": "An offered queue entry preserves its reorder-buffer identifier.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "uop_rob",
+          "width": 7,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "queue_valid",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        },
+        {
+          "name": "queue_rob",
+          "width": 7,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Post-reset; queue offer corresponds to current lane."
+      },
+      "independent_reference": "Compare queue_rob against the full unsigned seven-bit source ID.",
+      "antecedent_reachability": "Offer lane with uop_rob=65.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "ROB_TRUNC: emits 1 instead of 65."
+        }
+      ]
+    },
+    {
+      "id": "b03.dispatch.exception_block",
+      "module": "Dispatch",
+      "ck_id": "dispatch.exception_block",
+      "category": "control",
+      "spec": "An instruction marked exceptional may not be sent to the execution queue.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "uop_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "exception",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "queue_valid",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Post-reset; exception handled by a separate retirement path."
+      },
+      "independent_reference": "Check absence of a queue offer for every valid exceptional input.",
+      "antecedent_reachability": "Present valid exceptional instruction.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "EXC_ISSUE: raises queue_valid for the exceptional instruction."
+        }
+      ]
+    },
+    {
+      "id": "b03.dispatch.age_order",
+      "module": "Dispatch",
+      "ck_id": "dispatch.age_order",
+      "category": "ordering",
+      "spec": "A younger lane cannot overtake a valid blocked older lane in an ordered dispatch group.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "older_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "younger_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "older_blocked",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "younger_fire",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Post-reset; same ordered group; younger lane otherwise eligible."
+      },
+      "independent_reference": "Filter candidate lanes by the first blocked valid lane and require no acceptance after that position.",
+      "antecedent_reachability": "Both lanes valid, older_blocked=1.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "AGE_SKIP: allows younger_fire=1 while the older lane is blocked."
+        }
+      ]
+    },
+    {
+      "id": "b03.dispatch.serialize",
+      "module": "Dispatch",
+      "ck_id": "dispatch.serialize",
+      "category": "ordering",
+      "spec": "A serializing instruction cannot dispatch until all older instructions have retired.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "serial_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "rob_empty",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "serial_fire",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Post-reset; serialize instruction offered and other resources ready."
+      },
+      "independent_reference": "An outstanding older instruction disables acceptance of the serial operation.",
+      "antecedent_reachability": "Issue an older instruction, then offer serial_valid=1 with rob_empty=0.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "SERIAL_EARLY: accepts the serial instruction with nonempty ROB."
+        }
+      ]
+    },
+    {
+      "id": "b03.dispatch.stall_payload",
+      "module": "Dispatch",
+      "ck_id": "dispatch.stall_payload",
+      "category": "temporal",
+      "spec": "A blocked queue offer must persist with the same payload at the next sample.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "queue_ready",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "queue_valid",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        },
+        {
+          "name": "queue_payload",
+          "width": 32,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "next_before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Buffered output; no flush or reset over pair; sink readiness unconstrained."
+      },
+      "independent_reference": "Save the entire offered record on a blocked cycle; require identical record and valid on successor.",
+      "antecedent_reachability": "Offer payload 0x12345678 and hold queue_ready=0 across an edge.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "STALL_CORRUPT: changes low byte to 0x79 before acceptance."
+        }
+      ]
+    },
+    {
+      "id": "b03.dispatch.debug_stop",
+      "module": "Dispatch",
+      "ck_id": "dispatch.debug_stop",
+      "category": "control",
+      "spec": "Debug halt prevents creation of new queue offers.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "debug_halt",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "uop_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "queue_valid",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Unbuffered lane; post-reset; debug halt independent of input valid."
+      },
+      "independent_reference": "Under debug halt, offered-work set must be empty.",
+      "antecedent_reachability": "Assert debug_halt with a valid instruction.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "DEBUG_LEAK: creates an offer during debug halt."
+        }
+      ]
+    },
+    {
+      "id": "b03.dispatch.lane_mask",
+      "module": "Dispatch",
+      "ck_id": "dispatch.lane_mask",
+      "category": "classification",
+      "spec": "Eligibility is asserted exactly for valid enabled lanes.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "lane_valid",
+          "width": 4,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "lane_enable",
+          "width": 4,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "eligible",
+          "width": 4,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Post-reset; no other eligibility restrictions at this stage."
+      },
+      "independent_reference": "For each of four lane indices require membership in the intersection of valid and enable sets.",
+      "antecedent_reachability": "Drive lane_valid=0b1011 and lane_enable=0b0110.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "LANE_OR: reports 0b1111 instead of 0b0010."
+        }
+      ]
+    },
+    {
+      "id": "b03.dispatch.reset_buffer",
+      "module": "Dispatch",
+      "ck_id": "dispatch.reset_buffer",
+      "category": "reset",
+      "spec": "Reset empties the dispatch staging buffer even if input valid is high.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "input_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "buffer_valid",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "after_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Buffered single-entry stage; synchronous reset dominates input capture; later reset legal."
+      },
+      "independent_reference": "Clear the staging record on reset edge and require absent successor offer.",
+      "antecedent_reachability": "Fill staging buffer, then assert reset with input_valid=1.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "BUF_RESET_CAPTURE: leaves buffer_valid set by simultaneous input."
+        }
+      ]
+    },
+    {
+      "id": "b03.rename.zero_source",
+      "module": "Rename",
+      "ck_id": "rename.zero_source",
+      "category": "mapping",
+      "spec": "The architectural zero register always reads physical register zero.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "logical_src",
+          "width": 5,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "physical_src",
+          "width": 6,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Post-reset; this is the zero-source port contract, independent of lane forwarding."
+      },
+      "independent_reference": "If source index is zero require the distinguished zero physical ID.",
+      "antecedent_reachability": "Offer a read of logical register zero.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "ZERO_SRC_ONE: maps register zero to physical ID 1."
+        }
+      ]
+    },
+    {
+      "id": "b03.rename.zero_destination",
+      "module": "Rename",
+      "ck_id": "rename.zero_destination",
+      "category": "allocation",
+      "spec": "A destination of architectural register zero never requests a new physical register.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "dst_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "logical_dst",
+          "width": 5,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "allocation_request",
+          "width": 1,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Post-reset; destination otherwise eligible."
+      },
+      "independent_reference": "For a valid zero logical destination the allocation-request set is empty.",
+      "antecedent_reachability": "Drive dst_valid=1 and logical_dst=0.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "ZERO_DST_ALLOC: requests an allocation for register zero."
+        }
+      ]
+    },
+    {
+      "id": "b03.rename.distinct_alloc",
+      "module": "Rename",
+      "ck_id": "rename.distinct_alloc",
+      "category": "allocation",
+      "spec": "Two accepted allocations in one group obtain different physical registers.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "lane0_alloc",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "lane1_alloc",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "lane0_pdst",
+          "width": 6,
+          "direction": "output",
+          "signed": false
+        },
+        {
+          "name": "lane1_pdst",
+          "width": 6,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Post-reset; two free nonzero registers available; allocation flags denote accepted grants."
+      },
+      "independent_reference": "On dual allocation compare the cardinality of the set of returned IDs with two.",
+      "antecedent_reachability": "After reset accept two destination allocations in the same cycle.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "DOUBLE_ALLOC: returns physical ID 33 for both lanes."
+        }
+      ]
+    },
+    {
+      "id": "b03.rename.old_mapping",
+      "module": "Rename",
+      "ck_id": "rename.old_mapping",
+      "category": "mapping",
+      "spec": "The retiring destination metadata records the previous physical mapping, not the new allocation.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "dst_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "logical_dst",
+          "width": 5,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "rat_old",
+          "width": 6,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "old_pdst",
+          "width": 6,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "before_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Post-reset; nonzero destination; no same-group writes to that logical register; rat_old is current map lookup."
+      },
+      "independent_reference": "Compare saved old destination metadata against the pre-allocation mapping lookup.",
+      "antecedent_reachability": "Rename logical register 3 whose previous mapping is 9.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "OLD_MAP_ZERO: records physical ID 0 instead of 9."
+        }
+      ]
+    },
+    {
+      "id": "b03.rename.commit_release",
+      "module": "Rename",
+      "ck_id": "rename.commit_release",
+      "category": "state",
+      "spec": "Retirement of an overwritten nonzero mapping returns its old physical ID to the free pool.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "commit_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "commit_old",
+          "width": 6,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "free_bitmap",
+          "width": 64,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "after_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Post-reset; old ID allocated and not mapped by another logical register; no allocation on checked edge."
+      },
+      "independent_reference": "Insert commit_old into the abstract free set and compare membership of that ID after the edge.",
+      "antecedent_reachability": "Rename logical register 3 away from physical 3; commit with commit_old=3.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "RELEASE_SKIP: bit 3 of free_bitmap remains clear after retirement."
+        }
+      ]
+    },
+    {
+      "id": "b03.rename.allocation_remove",
+      "module": "Rename",
+      "ck_id": "rename.allocation_remove",
+      "category": "state",
+      "spec": "A granted physical register ceases to be free on the accepting edge.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "alloc_fire",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "allocated_id",
+          "width": 6,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "free_bitmap",
+          "width": 64,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "after_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Post-reset; granted ID initially free and nonzero; no simultaneous release."
+      },
+      "independent_reference": "Delete the granted ID from the free set and compare its successor membership.",
+      "antecedent_reachability": "After reset grant physical register 32 on alloc_fire=1.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "ALLOC_STILL_FREE: bit 32 remains set after that allocation."
+        }
+      ]
+    },
+    {
+      "id": "b03.rename.reset_mapping",
+      "module": "Rename",
+      "ck_id": "rename.reset_mapping",
+      "category": "reset",
+      "spec": "Reset restores identity mapping for all 32 architectural register indices.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "logical_src",
+          "width": 5,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "rat_lookup",
+          "width": 6,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "after_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Later reset allowed; lookup is asynchronous from observed map; no writes take precedence over reset."
+      },
+      "independent_reference": "After each reset edge enumerate all source indices and compare lookup with zero-extended index.",
+      "antecedent_reachability": "Change mapping for logical 7 to physical 32, then reset with logical_src=7.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "RAT_RESET_ZERO: lookup gives 0 rather than 7 after reset."
+        }
+      ]
+    },
+    {
+      "id": "b03.rename.checkpoint_restore",
+      "module": "Rename",
+      "ck_id": "rename.checkpoint_restore",
+      "category": "control",
+      "spec": "Restoring a rename checkpoint reinstates its saved mapping for the selected logical register.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "restore",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "logical_src",
+          "width": 5,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "saved_mapping",
+          "width": 6,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "rat_lookup",
+          "width": 6,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "after_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Post-reset; restore refers to a previously captured valid snapshot; lookup selects a nonzero register; no concurrent rename."
+      },
+      "independent_reference": "Use a snapshot copy of the map as independent reference, compare selected lookup after restore.",
+      "antecedent_reachability": "Capture logical 4 mapped to 4, rename it to 32, restore checkpoint while selecting 4.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "RESTORE_KEEP: lookup still returns 32 instead of 4."
+        }
+      ]
+    },
+    {
+      "id": "b03.rename.busy_set",
+      "module": "Rename",
+      "ck_id": "rename.busy_set",
+      "category": "state",
+      "spec": "Newly allocated physical destinations are marked busy until their result is produced.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "alloc_fire",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "allocated_id",
+          "width": 6,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "busy_bitmap",
+          "width": 64,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "after_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Post-reset; allocation ID nonzero; no writeback on checked edge."
+      },
+      "independent_reference": "Add accepted ID to the pending-result set and check its bit in successor busy_bitmap.",
+      "antecedent_reachability": "Allocate physical ID 35 on an active edge.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "BUSY_MISSING: bit 35 stays clear after the grant."
+        }
+      ]
+    },
+    {
+      "id": "b03.rename.busy_clear",
+      "module": "Rename",
+      "ck_id": "rename.busy_clear",
+      "category": "state",
+      "spec": "A valid writeback clears the busy flag of its physical destination.",
+      "signal_interface": [
+        {
+          "name": "clk",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "reset",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "wb_valid",
+          "width": 1,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "wb_id",
+          "width": 6,
+          "direction": "input",
+          "signed": false
+        },
+        {
+          "name": "busy_bitmap",
+          "width": 64,
+          "direction": "output",
+          "signed": false
+        }
+      ],
+      "sampling_and_assumptions": {
+        "phase": "after_edge",
+        "clock": "posedge clk",
+        "reset": "Synchronous active-high reset at edge 1; pre-reset state unconstrained. Later reset low unless the specification explicitly tests reset.",
+        "environment": "Post-reset; writeback ID was previously allocated and busy; no simultaneous allocation of same ID."
+      },
+      "independent_reference": "Remove writeback ID from pending-result set and compare its successor busy bit.",
+      "antecedent_reachability": "Allocate physical 35, then complete it with wb_valid=1, wb_id=35.",
+      "weak_property_negatives": [
+        {
+          "id": "negative_1",
+          "description": "BUSY_STICKY: bit 35 remains asserted after writeback."
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "arms": ["sva", "python_basic", "python_enhanced_diag"],
+  "model": {"id": "gpt-4.1-2025-04-14", "temperature": 0, "seed": 303},
+  "context_budget": {"max_input_tokens_per_attempt": 16384, "history": "current_item_only"},
+  "tool_permissions": {
+    "sva": ["syntax_check"],
+    "python_basic": ["syntax_check"],
+    "python_enhanced_diag": ["syntax_check", "public_interface_diagnostics"]
+  },
+  "resource_budget": {"max_tokens_per_item": 8192, "timeout_ms_per_item": 120000},
+  "max_retries": 1,
+  "scoring_unit": "original_ck",
+  "calibration_sha256": "a49958b75b3e9659b23c7fc14423b9ed0078fbb72c40ddca80cbade5d25549bd",
+  "arm_instructions": {
+    "sva": "Write SystemVerilog assertions using the rising clock edge. Respect preponed sampling: observe registered updates at the following sampled edge or use an equivalent explicit monitor. Only syntax-check feedback is available.",
+    "python_basic": "Write a Picker Python property function using dut signals, assert, if, and before(signal), after(signal), next_before(signal) phase selection. Only syntax-check feedback is available.",
+    "python_enhanced_diag": "Write a Picker Python property function using dut signals, assert, if, and before(signal), after(signal), next_before(signal) phase selection. Syntax and public interface diagnostics (name, width and phase errors) are available; no reference verdicts are returned."
+  },
+  "scoring_rules": {
+    "first_pass_syntax": "First attempt parses and compiles in the target dialect.",
+    "semantic": "Final attempt is equivalent to the independent reference over the specified reachable domain; unknown is failure.",
+    "non_vacuity": "Final attempt has a reachable antecedent and nontrivial consequent; unknown is failure.",
+    "mutant_kill": "Final attempt rejects every sealed negative for the CK; unknown is failure.",
+    "denominator": "All 50 original CKs for each metric; no partial credit.",
+    "resources": "Sum generated tokens and elapsed wall milliseconds across all attempts, including tool time; retries are additional attempts."
+  },
+  "isolation_policy": {
+    "generation": "One item per fresh session. Provide only public spec, interface, assumptions, arm instructions and public examples. No repository, vault, network, other items, evaluator feedback or cross-arm history.",
+    "evaluation": "Trusted evaluator only; no model access to references, witnesses or negatives. Diagnostics in enhanced arm are restricted to public interface and syntax information.",
+    "freeze": "Freeze before generating properties. No manual edits, model substitutions or post-hoc selection. Record protocol and holdout digests."
+  }
+}
