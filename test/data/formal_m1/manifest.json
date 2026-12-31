@@ -1,0 +1,105 @@
+{
+  "schema_version": 1,
+  "fixture_version": 1,
+  "sources": {
+    "count_fault.fir": "aeafac09c41f7cce8d3dc06665584a1b62f930addf22ce26ff9a3051595c47c0",
+    "count_fault.sv": "7bdfe6df22197d48b98c1530cbc06483912d584da95e1bcf0096d9a7020fcb48",
+    "count_good.fir": "e5a6cc3cb420a030ce394c1359d8435f39a0b46e970d03322c742de73a1d91e7",
+    "count_good.sv": "88587aaccd9d8bb8e1044f4cbff45c805f1422b1d11f902bb4aed9005665de6d",
+    "fifo_fault.fir": "100f387957dab38e3aae863605f8f2897c80b12d7d8914eb6067ac5ba68d4bfa",
+    "fifo_fault.sv": "9fd74fc0e38f806590acb7af5a6f0000ea48540306fbbbc86f01b6b9862a32c2",
+    "fifo_good.fir": "999872970d008cac0b295ca171d3fe712ff2df6f479ab1e848c94ef64e72aaf3",
+    "fifo_good.sv": "bbc7ef55a4dbd6d692d18688910847e24ef34f6b618dfd161e7f29beff86cf69"
+  },
+  "config": {
+    "prototype": "yosys-smt2/z3",
+    "source_format": "SystemVerilog (IEEE 1800)",
+    "paired_source_format": "Low FIRRTL 1.1.0",
+    "boundary": {
+      "prototype_source_extension": ".sv",
+      "native_source_extension": ".fir",
+      "native_verdicts": "must-be-produced-independently"
+    },
+    "reference_tool_versions": {"yosys": "0.72+113 (9e486d9dc)", "z3": "4.15.4"},
+    "designs": {"count": {"width": 8}, "fifo": {"depth": 2, "width": 8}}
+  },
+  "sampling": {
+    "event": "posedge clk",
+    "before_edge": "O(s, i)",
+    "after_edge": "O(s', i)",
+    "next_before_edge": "O(s', i')",
+    "count_assertion": "after_edge",
+    "fifo_interface_assertion": "before_edge"
+  },
+  "initial": {
+    "pre_reset_state": "unconstrained",
+    "reset_edge": 1,
+    "reset_kind": "synchronous active-high with priority",
+    "post_reset_depth_excludes_reset_edge": true
+  },
+  "assume": {
+    "reset_on_edge_1": 1,
+    "reset_after_edge_1": 0,
+    "other_inputs": "unconstrained unless replaying the named fixed stimulus",
+    "induction_reset": 0
+  },
+  "verdicts": {
+    "BOUNDED": "No reachable assertion violation through the specified depth.",
+    "PROVED": "Reset base and unbounded inductive step hold.",
+    "CTI": "A counterexample to induction from an arbitrary state; reachability is not established.",
+    "COUNTEREXAMPLE": "An assertion violates on a reachable trace from reset.",
+    "UNKNOWN": "No proof or reachable violation established; the inductive step failed or was inconclusive.",
+    "COVERED": "A reachable cover target was hit through the specified depth.",
+    "UNREACHED": "No hit on a cover target through the specified depth."
+  },
+  "regressions": {
+    "count": {
+      "post_reset_depth": 1,
+      "good_proof": "PROVED",
+      "fault": {"verdict": "COUNTEREXAMPLE", "edge": 2, "signal": "count", "expected": 1, "actual": 2}
+    },
+    "fifo_three_phase": {
+      "design": "fifo_good",
+      "edge": 3,
+      "order": ["before_edge", "after_edge", "next_before_edge"],
+      "enq_ready": [1, 0, 1],
+      "stimulus": [
+        {"reset": 1, "enq_valid": 0, "enq_data": 0, "deq_ready": 0},
+        {"reset": 0, "enq_valid": 1, "enq_data": 17, "deq_ready": 0},
+        {"reset": 0, "enq_valid": 1, "enq_data": 34, "deq_ready": 0},
+        {"reset": 0, "enq_valid": 0, "enq_data": 0, "deq_ready": 1}
+      ]
+    },
+    "fifo_full_replacement": {
+      "fault_depth_3": {"inductive_step": "CTI", "prove": "UNKNOWN", "bounded": "BOUNDED"},
+      "fault_depth_4": {"bounded": "COUNTEREXAMPLE", "first_failure_edge": 5},
+      "fault_replay": {"verdict": "COUNTEREXAMPLE", "edge": 5, "signal": "deq_data", "expected": 34, "actual": 51},
+      "good_replay": "BOUNDED",
+      "stimulus": [
+        {"reset": 1, "enq_valid": 0, "enq_data": 0, "deq_ready": 0},
+        {"reset": 0, "enq_valid": 1, "enq_data": 17, "deq_ready": 0},
+        {"reset": 0, "enq_valid": 1, "enq_data": 34, "deq_ready": 0},
+        {"reset": 0, "enq_valid": 1, "enq_data": 51, "deq_ready": 1},
+        {"reset": 0, "enq_valid": 0, "enq_data": 0, "deq_ready": 1}
+      ]
+    },
+    "fifo_good_proof": {"post_reset_depth": 0, "verdict": "PROVED"},
+    "fifo_cover": [
+      {"target": 2, "post_reset_depth": 2, "verdict": "COVERED", "edge": 3},
+      {"target": 2, "post_reset_depth": 1, "verdict": "UNREACHED"},
+      {"target": 3, "post_reset_depth": 4, "verdict": "UNREACHED"}
+    ]
+  },
+  "prototype_reference": {
+    "kind": "reference-only",
+    "digests": {
+      "sources": "0ffff26de00e425963e6a49d4f44480f2fc55222043b89bf30342eea4b8d7d39",
+      "config": "ec9ed80172d6b9b189cca46fb0128f2971ad356b4e71d60d95ddc0b2c73c5c7b",
+      "sampling": "7685ef2470ff42e42dd43d3c1f196b0b94fdcfb190ee090e05e04c501a946121",
+      "initial": "23f05f47b799333ab0f87f40a33c1e7acb44bbce29b3ef64148351cae0a2e462",
+      "assume": "2f05cfc84e498c1f12d6231bf20e25e10c9a3a49da8cd9a3bf25b83aee9cdee7",
+      "verdicts": "fbe1da1db0e3f08342fa604aff67f710f914122938055c9c93087bdf571cb8e9",
+      "regressions": "6e807bcc8d6e78a9a73a223682699bc02e52505450de0aba05b4da22385cde0e"
+    }
+  }
+}
