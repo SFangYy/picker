@@ -6,8 +6,10 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fcntl.h>
 #include <fstream>
 #include <limits>
+#include <sys/file.h>
 #include <sys/wait.h>
 #include <unordered_set>
 #include "picker.hpp"
@@ -126,8 +128,12 @@ int set_options_export_rtl(CLI::App &top_app)
                     "Exported internal signal config file, default is empty, means no internal pin");
 
     app->add_flag("--formal", export_opts.formal, "Package a single-clock Yosys formal model for a Verilator Python DUT");
+    app->add_option("--formal-backend", export_opts.formal_backend,
+                    "Select the formal model backend (yosys or uclean; --formal defaults to yosys)")
+        ->check(CLI::IsMember({"yosys", "uclean"}));
+    app->add_option("--formal-clock", export_opts.formal_clock, "Clock name for the formal model");
     app->add_option("--sva", export_opts.sva, "Bind a SystemVerilog checker in Verilator and package SBY prove/cover tasks")
-        ->check(CLI::ExistingFile)->excludes("--formal");
+        ->check(CLI::ExistingFile)->excludes("--formal")->excludes("--formal-backend")->excludes("--formal-clock");
     app->add_flag("--checkpoints", export_opts.checkpoints, "Enable checkpoints, save/restore , default is OFF");
     app->add_flag("--vpi", export_opts.vpi, "Enable VPI, for flexible internal signal access default is OFF");
 
@@ -527,6 +533,33 @@ namespace {
         return 1;
     }
 
+    bool native_uclean_input(const picker::export_opts &opts)
+    {
+        if (opts.formal_backend != "uclean" || opts.file.empty()) { return false; }
+        const auto extension = std::filesystem::path(opts.file.front()).extension();
+        return extension == ".il" || extension == ".rtlil" || extension == ".fir";
+    }
+
+    int export_native_uclean(const picker::export_opts &opts)
+    {
+        if (opts.file.size() != 1 || !opts.filelists.empty() || !opts.rtl_param.empty() || !opts.rtl_define.empty() ||
+            !opts.vflag.empty() || !opts.sflag.empty() || opts.source_module_name_list.size() > 1) {
+            PK_FATAL("uClean snapshot export requires one RTLIL or Low FIRRTL input without RTL frontend overrides");
+        }
+        const auto top = opts.source_module_name_list.empty() ? std::string() :
+            picker::trim(opts.source_module_name_list.front());
+        std::vector<std::string> args = {"python3", opts.source_dir + "/formal/export/uclean_export.py",
+            "--picker-version", PROJECT_VERSION "-" GIT_BRANCH "-" GIT_HASH GIT_DIRTY,
+            "--package", "--top", top, "--target-name", opts.target_module_name,
+            "--out=" + opts.target_dir, "--clock=" + opts.formal_clock, "--", opts.file.front()};
+        std::vector<char *> argv;
+        for (auto &arg : args) { argv.push_back(arg.data()); }
+        argv.push_back(nullptr);
+        std::fflush(nullptr);
+        execvp(argv.front(), argv.data());
+        PK_FATAL("Failed to execute python3 for uClean export: %s", std::strerror(errno));
+    }
+
 } // namespace
 
 namespace {
@@ -584,7 +617,7 @@ int check_picker_support()
     }
 
     // check if the language is supported
-    if (!export_opts.language.empty()) {
+    if (!export_opts.language.empty() && !native_uclean_input(export_opts)) {
         auto it = lang_lib_map.find(export_opts.language);
         if (it == lang_lib_map.end()) {
             PK_ERROR("[Err] Unknown language '%s'", export_opts.language.c_str());
@@ -688,6 +721,16 @@ int main(int argc, char **argv)
     }
 
     show_xcom_lib_location();
+    if (!export_opts.formal_backend.empty()) { export_opts.formal = true; }
+    if (!export_opts.formal_clock.empty() && !export_opts.formal) {
+        PK_FATAL("--formal-clock requires --formal or --formal-backend");
+    }
+    if (!export_opts.formal_clock.empty() && !is_sv_module_name(export_opts.formal_clock)) {
+        PK_FATAL("--formal-clock requires a simple clock port name");
+    }
+    if (export_opts.formal_backend == "uclean" && export_opts.language != "python") {
+        PK_FATAL("--formal-backend uclean requires --lang python");
+    }
     check_picker_support();
 
     // check if app parsed export subcommand
@@ -699,6 +742,10 @@ int main(int argc, char **argv)
 
     // subcommand export
     if (app.get_subcommand_ptr("export")->parsed()) {
+        if (native_uclean_input(export_opts)) { return export_native_uclean(export_opts); }
+        if (export_opts.formal_backend == "uclean" && export_opts.sim != "verilator") {
+            PK_FATAL("SystemVerilog uClean export requires --sim verilator");
+        }
 
         // render mem_direct depends on the verilator codegen, so we need to render it between verilator and dut_base
         if(export_opts.source_dir.ends_with("/mem_direct")){
@@ -763,7 +810,24 @@ int main(int argc, char **argv)
         nlohmann::json signal_tree_json;
         auto input_parser = picker::parser::GetInputParser(export_opts.sim);
         input_parser(export_opts, sv_module_result);
-        if (export_opts.formal || !export_opts.sva.empty()) {
+        int uclean_export_lock = -1;
+        if (export_opts.formal_backend == "uclean") {
+            if (sv_module_result.size() != 1 || sv_module_result.front().module_nums != 1 ||
+                !export_opts.vflag.empty() || !export_opts.sflag.empty()) {
+                PK_FATAL("SystemVerilog uClean export requires one Verilator Python top and no custom frontend flags");
+            }
+            const auto target = std::filesystem::path(export_opts.target_dir);
+            const auto package = target / ("UT_" + export_opts.target_module_name);
+            const bool created = std::filesystem::create_directories(target);
+            uclean_export_lock = open(target.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            if (uclean_export_lock < 0 || flock(uclean_export_lock, LOCK_EX) != 0) {
+                PK_FATAL("Cannot lock uClean export directory '%s': %s", target.c_str(), std::strerror(errno));
+            }
+            if (!created && !std::filesystem::exists(package / "uclean-export.json") &&
+                !std::filesystem::exists(target / "mk/uclean-build.config")) {
+                PK_FATAL("Create: %s fail, please check if it is already exists", export_opts.target_dir.c_str());
+            }
+        } else if (export_opts.formal || !export_opts.sva.empty()) {
             if (export_opts.sim != "verilator" || export_opts.language != "python" ||
                 sv_module_result.size() != 1 || sv_module_result.front().module_nums != 1 ||
                 sv_module_result.front().module_name != export_opts.target_module_name ||
@@ -813,6 +877,7 @@ int main(int argc, char **argv)
                 exit(1);
             }
         }
+        if (uclean_export_lock >= 0) { close(uclean_export_lock); }
         // subcommand pack
     } else if (app.get_subcommand_ptr("pack")->parsed()) {
 

@@ -104,7 +104,7 @@ namespace picker { namespace codegen {
 
     void recursive_render(std::string &src_dir, std::string &dst_dir, nlohmann::json &data, inja::Environment &env)
     {
-        if (!std::filesystem::create_directories(dst_dir)) {
+        if (!std::filesystem::create_directories(dst_dir) && !data.value(tags::has_uclean, false)) {
             PK_FATAL("Create: %s fail, please check if it is already exists", dst_dir.c_str());
         };
         // Render all files in src_dir to dst_dir
@@ -518,6 +518,9 @@ namespace picker { namespace codegen {
         }
         std::vector<std::string> incdirs;
         gen_filelist(files, ifilelists, ofilelist, incdirs);
+        const bool uclean = opts.formal_backend == "uclean";
+        const auto formal_filelist = ofilelist;
+        auto formal = nlohmann::json{{"sources", nlohmann::json::array()}};
         const bool firrtl_input = firrtl_simulators.count(opts.sim) != 0;
         std::vector<exported_source> exported_sources;
         if (!firrtl_input) {
@@ -528,6 +531,12 @@ namespace picker { namespace codegen {
             // them through the generated filelist.
             const std::vector<std::string> header_types = {".svh", ".vh"};
             for (const auto &entry : exported_sources) {
+                if (uclean) {
+                    const auto source = std::filesystem::absolute(entry.source).lexically_normal();
+                    if (check_file_type(entry.name, {".sv", ".v"})) { formal["sources"].push_back(source.string()); }
+                    const auto parent = source.parent_path().string();
+                    if (std::find(incdirs.begin(), incdirs.end(), parent) == incdirs.end()) { incdirs.push_back(parent); }
+                }
                 if (check_file_type(entry.name, header_types)) {
                     const auto dir = std::filesystem::absolute(dst_dir).lexically_normal().string();
                     if (std::find(incdirs.begin(), incdirs.end(), dir) == incdirs.end()) {
@@ -558,10 +567,14 @@ namespace picker { namespace codegen {
         data[tags::module_external_pins]  = expins;
         data[tags::vcs_clock_period_high] = vcs_clock_period_h;
         data[tags::vcs_clock_period_low]  = vcs_clock_period_l;
-        data[tags::verbose]               = opts.verbose ? "ON" : "OFF";
+        // The uClean DUT stays under UT_<top> so both standalone and simulator
+        // packages have the same import layout and can be exported again.
+        data[tags::verbose]               = opts.verbose || uclean ? "ON" : "OFF";
         data[tags::example]               = opts.example ? "ON" : "OFF";
         data[tags::has_sva]               = !opts.sva.empty();
-        data[tags::has_formal]            = opts.formal;
+        data[tags::has_formal]            = opts.formal && !uclean;
+        data[tags::has_uclean]            = uclean;
+        data[tags::formal_clock]          = opts.formal_clock;
         data[tags::checkpoints]           = opts.checkpoints ? "ON" : "OFF";
         data[tags::verdi_mode]            = opts.verdi_mode;
         data[tags::rw_type]               = opts.rw_type == picker::SignalAccessType::MEM_DIRECT ? "MEM_DIRECT" : "DPI";
@@ -662,6 +675,21 @@ namespace picker { namespace codegen {
         opts.config_model_id = model_id;
         data[tags::config_model_id] = model_id;
         recursive_render(src_dir, dst_dir, data, env);
+        if (uclean) {
+            const auto &module = sv_module_result.front();
+            formal["top"] = module.module_name;
+            formal["clock"] = opts.formal_clock;
+            formal["picker_version"] = PROJECT_VERSION "-" GIT_BRANCH "-" GIT_HASH GIT_DIRTY;
+            formal["include_dirs"] = incdirs;
+            formal["filelist"] = formal_filelist;
+            formal["rtl_params"] = opts.rtl_param;
+            formal["rtl_defines"] = opts.rtl_define;
+            formal["evaluated_params"] = nlohmann::json::array();
+            for (const auto &parameter : module.parameters) {
+                formal["evaluated_params"].push_back(parameter.name + "=" + parameter.value);
+            }
+            write_file(dst_dir + "/mk/uclean-build.config", formal.dump(2));
+        }
         config::db::Writer database{model_id};
         auto ports = data[tags::signal_tree];
         if (ports.is_string()) {
@@ -679,14 +707,13 @@ namespace picker { namespace codegen {
         // Copy verilog files. Each source keeps its own name so multiple
         // modules cannot overwrite one another; gsim still needs the FIRRTL
         // input named after the target module.
-        for (const auto &entry : std::filesystem::directory_iterator(dst_dir)) {
+        for (const auto &entry : std::filesystem::directory_iterator(uclean ? src_dir : dst_dir)) {
             if (entry.is_regular_file()) {
                 std::string src_filename;
                 src_filename = entry.path().filename().string();
                 if (src_filename.ends_with(".sv") || src_filename.ends_with(".v")) {
-                    std::filesystem::rename(entry.path(),
-                                            entry.path().parent_path()
-                                                / (dst_module_name + "_" + entry.path().filename().string()));
+                    std::filesystem::rename(std::filesystem::path(dst_dir) / src_filename,
+                                            std::filesystem::path(dst_dir) / (dst_module_name + "_" + src_filename));
                 }
             }
         }
@@ -702,7 +729,9 @@ namespace picker { namespace codegen {
             for (const auto &entry : exported_sources) {
                 const auto destination = dst_dir + "/" + entry.name;
                 std::error_code error;
-                std::filesystem::copy_file(entry.source, destination, error);
+                const auto options = uclean ? std::filesystem::copy_options::overwrite_existing :
+                                              std::filesystem::copy_options::none;
+                std::filesystem::copy_file(entry.source, destination, options, error);
                 if (error) {
                     PK_FATAL("Failed to copy RTL source '%s' to '%s': %s", entry.source.c_str(),
                              destination.c_str(), error.message().c_str());

@@ -110,6 +110,12 @@ namespace picker::codegen::tags {
     X(has_formal, "__HAS_FORMAL__", feature, boolean, template_tag, \
       "Package the Yosys formal model.", \
       "导出 Yosys 形式化模型。") \
+    X(has_uclean, "__HAS_UCLEAN__", feature, boolean, template_tag, \
+      "Package the uClean WordModel.", \
+      "导出 uClean WordModel。") \
+    X(formal_clock, "__FORMAL_CLOCK__", feature, string, template_tag, \
+      "Explicit formal model clock.", \
+      "指定形式化模型的时钟。") \
     X(checkpoints, "__CHECKPOINTS__", build, onoff, template_tag, \
       "Enable simulator save/restore support.", \
       "启用模拟器存档/恢复（checkpoint）支持。") \

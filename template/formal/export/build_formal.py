@@ -68,7 +68,7 @@ def describe(module):
             for name, p in ports.items() if name != clock}}
 
 
-def build(top, target, *, sva=False):
+def build(top, target, *, sva=False, clock=None):
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", top):
         raise ValueError("formal requires a simple top-level module name")
     yosys = shutil.which("yosys") or shutil.which("yowasp-yosys")
@@ -93,6 +93,8 @@ def build(top, target, *, sva=False):
         module = json.loads((work / "design.json").read_text())["modules"][top]
         try:
             metadata = describe(module)
+            if clock and metadata["clock"] != clock:
+                raise ValueError(f"expected clock {clock}, found {metadata['clock']}")
         except ValueError as error:
             raise SystemExit(f"picker --formal: unsupported RTL in {top}: {error}") from None
         subprocess.run([yosys, "-Qq", "-p", "read_json design.json; clk2fflogic; write_smt2 -wires model.smt2"],
@@ -109,4 +111,5 @@ def build(top, target, *, sva=False):
 
 
 if __name__ == "__main__":
-    build(sys.argv[1], Path(sys.argv[2]), sva="--sva" in sys.argv[3:])
+    clock = next((arg.removeprefix("--clock=") for arg in sys.argv[3:] if arg.startswith("--clock=")), None)
+    build(sys.argv[1], Path(sys.argv[2]), sva="--sva" in sys.argv[3:], clock=clock)

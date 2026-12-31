@@ -154,12 +154,20 @@ namespace picker { namespace codegen {
         data[tags::copy_xspcomm_lib] = opts.cp_lib;
         data[tags::simulator]        = opts.sim;
         data[tags::verdi_mode]       = opts.verdi_mode;
+        const bool uclean = opts.formal_backend == "uclean";
+        data[tags::has_uclean] = uclean;
 
         // Render
         configure_array_bindings(external_pin, opts, data);
         inja::Environment env;
         recursive_render(src_dir, dst_dir, data, env);
-        if (opts.formal || !opts.sva.empty()) {
+        if (uclean) {
+            const auto formal = std::filesystem::path(opts.source_dir) / "formal";
+            for (const auto &file : {"export/uclean_export.py", "uclean_package.py"}) {
+                std::filesystem::copy_file(formal / file, std::filesystem::path(dst_dir) / (formal / file).filename(),
+                                           std::filesystem::copy_options::overwrite_existing);
+            }
+        } else if (opts.formal || !opts.sva.empty()) {
             std::filesystem::copy(opts.source_dir + "/formal", dst_dir + "/formal",
                                   std::filesystem::copy_options::recursive);
         }
