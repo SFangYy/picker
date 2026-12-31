@@ -1,4 +1,4 @@
-"""Compile Picker one-step properties into uClean's external Lean contracts."""
+"""Compile Picker properties into uClean's external Lean contracts."""
 
 import hashlib
 import json
@@ -99,7 +99,15 @@ def _signal_term(node, signals, inputs, outputs, assumptions, inspected_words=No
 
 
 def _expressions(
-    ir, word_model, lean_interface, roots, *, assumptions=False, inspected_words=None
+    ir,
+    word_model,
+    lean_interface,
+    roots,
+    *,
+    assumptions=False,
+    inspected_words=None,
+    ghosts=None,
+    tuple_result=False,
 ):
     order = property_ir.validate_property_ir(ir)
     nodes = ir["nodes"]
@@ -134,6 +142,8 @@ def _expressions(
                 extra_defs.append(decl)
         elif op == "const":
             term = f"{node['value'] % (1 << width)}#{width}"
+        elif op == "ghost" and ghosts is not None:
+            term = ghosts[node["name"]]
         elif op in _INFIX:
             term = f"{args[0]} {_INFIX[op]} {args[1]}"
         elif op in ("eq", "ne"):
@@ -154,26 +164,36 @@ def _expressions(
         else:
             raise ValueError(f"unsupported Lean operation {op!r}")
         terms.append(f"let n{ref} : BitVec {width} := {term}; ")
-    body = "".join(terms) + (" ∧ ".join(_prop(f"n{r}") for r in roots) or "True")
-    return body, uses_next, extra_defs
+    body = (
+        _tuple(f"n{r}" for r in roots)
+        if tuple_result
+        else (" ∧ ".join(_prop(f"n{r}") for r in roots) or "True")
+    )
+    return "".join(terms) + body, uses_next, extra_defs
 
 
-def _next_input_binding(next_inputs, lean_interface):
-    ports = lean_interface["inputs"]
-    if not isinstance(next_inputs, dict) or next_inputs.keys() != {
-        p["name"] for p in ports
-    }:
-        raise ValueError("next_inputs must supply each WordModel input port")
+def _input_fields(values, ports, *, label="inputs"):
+    if not isinstance(values, dict) or values.keys() != {p["name"] for p in ports}:
+        raise ValueError(f"{label} must supply each WordModel input port")
     fields = []
     for port in ports:
-        value = next_inputs[port["name"]]
+        value = values[port["name"]]
         width = port["width"]
         if type(value) is not int or not 0 <= value < 1 << width:
             raise ValueError(
                 f"next input {port['name']!r} must be an unsigned {width}-bit pattern"
             )
         fields.append(f"{port['lean_field']} := {value}#{width}")
-    return "let i_next : Model.Inputs := { " + ", ".join(fields) + " }; "
+    return "{ " + ", ".join(fields) + " }"
+
+
+def _input_literal(values, ports):
+    return f"({_input_fields(values, ports)} : Model.Inputs)"
+
+
+def _next_input_binding(next_inputs, lean_interface):
+    fields = _input_fields(next_inputs, lean_interface["inputs"], label="next_inputs")
+    return f"let i_next : Model.Inputs := {fields}; "
 
 
 def build_submission(
@@ -272,36 +292,125 @@ def _require_success(report):
     return report
 
 
-def _audit(uclean, model, request, directory, result, recheck):
+def _audit(uclean, model, request, directory, result, recheck, *, saved_record=None):
     submission_path = directory / "submission.json"
     record_path = directory / "audit-record.json"
     _write_json(submission_path, request)
-    record = _require_success(uclean.audit_external_goal(model, submission_path))
+    if saved_record is None:
+        record = _require_success(uclean.audit_external_goal(model, submission_path))
+    else:
+        record = json.loads(Path(saved_record).read_text(encoding="utf-8"))
     expected = "PROVEN" if "proof" in request else "COUNTEREXAMPLE"
+    bindings = record.get("bindings") if isinstance(record, dict) else None
     if (
-        record.get("verdict") != expected
+        not isinstance(bindings, dict)
+        or record.get("verdict") != expected
         or record.get("verifier") != "lean_kernel"
         or record.get("cache") is not False
         or record.get("search") is not False
-        or record.get("bindings", {}).get("submission") != request
+        or bindings.get("submission") != request
     ):
         raise ValueError("unexpected uClean audit result")
-    _write_json(record_path, record)
+    if saved_record is None:
+        _write_json(record_path, record)
     if recheck:
         replay = _require_success(
-            uclean.verify_audit_record(model, submission_path, record_path)
+            uclean.verify_audit_record(
+                model, submission_path, saved_record or record_path
+            )
         )
         if replay != record:
             raise ValueError("cold replay returned a different audit record")
+    if saved_record is not None:
+        _write_json(record_path, record)
     result.update(
         verdict="PROVED" if expected == "PROVEN" else expected,
         audit_record=record,
         rechecked=recheck,
         verifier=record["verifier"],
         verification_mode=record["verification_mode"],
+        sampling=record["sampling"],
         witness=record["witness"],
         candidate_finder=record["candidate_finder"],
     )
+
+
+def _package_model(package):
+    package = getattr(package, "uclean_package", package)
+    if hasattr(package, "model_path"):
+        return Path(package.model_path), package.metadata
+    package = Path(package)
+    if not (package / "uclean-export.json").is_file():
+        package = package / "uclean_package"
+    metadata = json.loads((package / "uclean-export.json").read_text(encoding="utf-8"))
+    return package / metadata["model"], metadata
+
+
+def _lean_metadata(uclean, model, ir):
+    word = _require_success(uclean.query_word_model(model))
+    return word, _inspect(uclean, model, ir, word)
+
+
+def _inspect(uclean, model, ir, word):
+    internal_names = sorted(
+        {
+            node["name"]
+            for node in ir["nodes"]
+            if node["op"] == "signal"
+            and word["signals"].get(node["name"], {}).get("kind") == "internal"
+        }
+    )
+    return _require_success(uclean.inspect(model, compact=True, signals=internal_names))
+
+
+def _run_audit(uclean, model, request, result, artifact_dir, *, saved_record=None):
+    # U04 hashes the goal source. Bind the exact input IR and Picker export
+    # identity even when different serializations compile to the same terms.
+    request = dict(request)
+    request["statement"] = (
+        f"/- property sha256: {result['property_digest']}; "
+        f"Picker build: {result['model_fingerprint']} -/ " + request["statement"]
+    )
+    result.update(
+        submission=request,
+        sampling=request["sampling"],
+        candidate_finder=request.get("candidate_finder"),
+    )
+    try:
+        if artifact_dir is None:
+            with TemporaryDirectory(prefix="picker-lean-") as directory:
+                _audit(
+                    uclean,
+                    model,
+                    request,
+                    Path(directory),
+                    result,
+                    True,
+                    saved_record=saved_record,
+                )
+        else:
+            directory = Path(mkdtemp(prefix="picker-lean-", dir=artifact_dir))
+            result.update(
+                submission_path=str(directory / "submission.json"),
+                audit_record_path=str(directory / "audit-record.json"),
+            )
+            _audit(
+                uclean,
+                model,
+                request,
+                directory,
+                result,
+                True,
+                saved_record=saved_record,
+            )
+    except (OSError, RuntimeError, ValueError) as error:
+        _audit_failure(result, error)
+
+
+def _audit_failure(result, error):
+    result["reason"] = str(error)
+    if isinstance(error, _AuditError):
+        result["diagnostics"] = error.diagnostics
 
 
 def verify(
@@ -477,3 +586,797 @@ def verify(
             if isinstance(error, _AuditError):
                 result["diagnostics"] = error.diagnostics
     return results
+
+
+def _tuple(terms):
+    terms = list(terms)
+    return "(" + ", ".join(terms) + ")" if terms else "()"
+
+
+class _InductionContract:
+    """Compile the shared before-edge predicates and simultaneous ghost update."""
+
+    def __init__(self, ir, word, inspected):
+        if ir["default_sampling"] != "before_edge" or any(
+            n["op"] == "signal" and n["phase"] != "before_edge" for n in ir["nodes"]
+        ):
+            raise ValueError("Lean induction requires before_edge observations")
+        self.lean = inspected["lean"]
+        reset = next((p for p in self.lean["inputs"] if p["name"] == "reset"), None)
+        if reset is None or reset["width"] != 1:
+            raise ValueError("induction requires a one-bit reset input")
+        self.reset = f"i.{reset['lean_field']} = 1#1"
+        self.ghosts = ir["ghost_state"]
+        self.ghost_type = (
+            " × ".join(f"BitVec {d['width']}" for d in self.ghosts) or "Unit"
+        )
+        projections = [
+            "g" + ".2" * index + (".1" if index + 1 < len(self.ghosts) else "")
+            for index in range(len(self.ghosts))
+        ]
+        self.projections = dict(zip((d["name"] for d in self.ghosts), projections))
+        self.ghost_init = _tuple(
+            f"{d['reset_value'] % (1 << d['width'])}#{d['width']}"
+            if "reset_value" in d
+            else projections[index].replace("g", "g0", 1)
+            for index, d in enumerate(self.ghosts)
+        )
+        self.bodies = {}
+        definitions = []
+        for name, roots in (
+            ("stepAssumptions", [c["root"] for c in ir["assumes"]]),
+            ("invariants", [c["root"] for c in ir["invariants"]]),
+            ("safety", [c["root"] for c in ir["assertions"]]),
+            ("ghostStep", [ir["ghost_update"][d["name"]] for d in self.ghosts]),
+        ):
+            body, _, extra = _expressions(
+                ir,
+                word,
+                self.lean,
+                roots,
+                inspected_words=inspected.get("signals", {}).get("words", {}),
+                ghosts=self.projections,
+                tuple_result=name == "ghostStep",
+            )
+            self.bodies[name] = body
+            definitions.extend(extra)
+        self.simp_definitions = ", ".join(
+            dict.fromkeys(
+                [
+                    *self.bodies,
+                    "ghostInit",
+                    "Model.step_eq_shared",
+                    "Model.stepShared",
+                    "Model.State.regs",
+                    "UCLean.bvMux",
+                    *definitions,
+                ]
+            )
+        )
+
+    def inline(self, name, state, inputs, ghost):
+        return f"((fun (s : Model.State) (i : Model.Inputs) (g : {self.ghost_type}) => {self.bodies[name]}) ({state}) ({inputs}) ({ghost}))"
+
+    def statement(self, name):
+        if name == "init":
+            return f"∀ (g0 : {self.ghost_type}) (j : Model.Inputs), " + self.inline(
+                "invariants", "next", "j", self.ghost_init
+            )
+        prefix = f"∀ (g : {self.ghost_type}), "
+        assumes = self.inline("stepAssumptions", "s", "i", "g")
+        invariant = self.inline("invariants", "s", "i", "g")
+        if name == "preservation":
+            updated = self.inline("ghostStep", "s", "i", "g")
+            conclusion = "∀ (j : Model.Inputs), " + self.inline(
+                "invariants", "next", "j", updated
+            )
+        else:
+            conclusion = self.inline("safety", "s", "i", "g")
+        return f"{prefix}{assumes} → {invariant} → {conclusion}"
+
+    def _proof_header(self):
+        source = (
+            "import ExternalGoal\nimport Std.Tactic.BVDecide\nopen Model\n"
+            f"\nprivate abbrev GhostTuple := {self.ghost_type}\n"
+            f"private def ghostInit (g0 : GhostTuple) : GhostTuple := {self.ghost_init}\n"
+        )
+        for name, body in self.bodies.items():
+            result = "GhostTuple" if name == "ghostStep" else "Prop"
+            source += f"private def {name} (s : State) (i : Inputs) (g : GhostTuple) : {result} :=\n  {body}\n"
+        return source
+
+    def _lemma(self, name):
+        types = {
+            "init": f"{self.reset} → ∀ (g0 : GhostTuple) (j : Inputs), "
+            "invariants (step s i).1 j (ghostInit g0)",
+            "preservation": "∀ (g : GhostTuple), stepAssumptions s i g → invariants s i g → "
+            "∀ (j : Inputs), invariants (step s i).1 j (ghostStep s i g)",
+            "safety": "∀ (g : GhostTuple), stepAssumptions s i g → invariants s i g → safety s i g",
+        }
+        return (
+            f"\nprivate theorem {name}_ok (s : State) (i : Inputs) : {types[name]} := by\n"
+            f"  intro {'h g0 j' if name == 'init' else 'g ha hi' + (' j' if name == 'preservation' else '')}\n"
+            f"  simp (config := {{ zetaDelta := true }}) [{self.simp_definitions}] at *\n"
+            "  <;> bv_decide\n"
+        )
+
+    def obligation(self, name):
+        return dict(
+            initial_scope="all",
+            sampling="before_edge",
+            assumptions=self.reset if name == "init" else "True",
+            statement=self.statement(name),
+            proof=self._proof_header()
+            + self._lemma(name)
+            + (
+                "\ntheorem submitted : ExternalTarget := by\n"
+                "  intro s i h\n"
+                f"  exact {name}_ok s i{' h' if name == 'init' else ''}\n"
+            ),
+        )
+
+    def universal(self):
+        step = self.inline("ghostStep", "acc.1", "u k", "acc.2")
+        recursion = (
+            f"Nat.rec (motive := fun _ => Model.State × ({self.ghost_type})) "
+            f"(next, {self.ghost_init}) (fun k acc => ((Model.step acc.1 (u k)).1, {step}))"
+        )
+        assumes = self.inline("stepAssumptions", "(run k).1", "u k", "(run k).2")
+        safety = self.inline("safety", "(run n).1", "u n", "(run n).2")
+        statement = (
+            f"∀ (u : Nat → Model.Inputs) (g0 : {self.ghost_type}), "
+            f"let run := {recursion}; "
+            f"∀ (n : Nat), (∀ k, k ≤ n → {assumes}) → {safety}"
+        )
+        proof = (
+            self._proof_header()
+            + "".join(self._lemma(name) for name in ("init", "preservation", "safety"))
+            + """
+theorem submitted : ExternalTarget := by
+  intro s i hr _next _outputs u g0 _run n ha
+  let run := Nat.rec (motive := fun _ => State × GhostTuple)
+    ((step s i).1, ghostInit g0)
+    (fun k acc => ((step acc.1 (u k)).1, ghostStep acc.1 (u k) acc.2))
+  change ∀ k, k ≤ n → stepAssumptions (run k).1 (u k) (run k).2 at ha
+  change safety (run n).1 (u n) (run n).2
+  have inv : ∀ k, k ≤ n → invariants (run k).1 (u k) (run k).2 := by
+    intro k
+    induction k with
+    | zero =>
+      intro _
+      exact init_ok s i hr g0 (u 0)
+    | succ k ih =>
+      intro hk
+      have hprev := Nat.le_trans (Nat.le_succ k) hk
+      exact preservation_ok (run k).1 (u k) (run k).2 (ha k hprev) (ih hprev) (u (k+1))
+  exact safety_ok (run n).1 (u n) (run n).2 (ha n (Nat.le_refl n)) (inv n (Nat.le_refl n))
+"""
+        )
+        return dict(
+            initial_scope="all",
+            sampling="before_edge",
+            assumptions=self.reset,
+            statement=statement,
+            proof=proof,
+        )
+
+
+def _induction_result():
+    return dict(
+        verdict="UNKNOWN",
+        reason=None,
+        diagnostics=[],
+        audit_record=None,
+        rechecked=False,
+        verifier=None,
+        replay_eligible=False,
+    )
+
+
+def _bit_literal(value, width, *, signed=False):
+    lower = -(1 << (width - 1)) if signed else 0
+    upper = 1 << (width - int(signed))
+    if type(value) is not int or not lower <= value < upper:
+        raise ValueError(f"expected a {width}-bit value, got {value!r}")
+    return f"{value % (1 << width)}#{width}"
+
+
+def _ghost_literal(contract, snapshot):
+    if not isinstance(snapshot, dict) or snapshot.keys() != contract.projections.keys():
+        raise ValueError("candidate must supply each ghost field exactly once")
+    return _tuple(
+        _bit_literal(snapshot[d["name"]], d["width"], signed=d["signed"])
+        for d in contract.ghosts
+    )
+
+
+_STEP_FIELDS = {"state", "inputs", "next_state", "outputs"}
+_TRACE_FIELDS = _STEP_FIELDS | {
+    "edge",
+    "ghost_before",
+    "ghost_after",
+    "expected_deq_data",
+    "actual_deq_data",
+}
+
+
+def _trace_observations(step, index, word, inspected):
+    """Bind P06's optional phase observations as well as the replay fields."""
+    if "observations" not in step:
+        return []
+    observations = step["observations"]
+    if not isinstance(observations, dict) or not observations.keys() <= {
+        "before_edge",
+        "after_edge",
+        "next_before_edge",
+    }:
+        raise ValueError("invalid candidate observations")
+    lean = inspected["lean"]
+    lookahead = _input_literal(step["observation_inputs"], lean["inputs"])
+    ports = [
+        {p["name"]: p["lean_field"] for p in lean[direction]}
+        for direction in ("inputs", "outputs")
+    ]
+    conditions = []
+    for phase, samples in sorted(observations.items()):
+        if not isinstance(samples, dict):
+            raise ValueError("candidate observations must be word maps")
+        for name, value in sorted(samples.items()):
+            signal = word["signals"][name]
+            node = dict(
+                name=name, phase=phase, width=signal["width"], signed=signal["signed"]
+            )
+            term, _, _ = _signal_term(
+                node,
+                word["signals"],
+                *ports,
+                False,
+                inspected_words=inspected.get("signals", {}).get("words", {}),
+            )
+            literal = _bit_literal(value, signal["width"], signed=signal["signed"])
+            conditions.append(f"({term} = {literal})")
+    if conditions:
+        bindings = f"let s := s{index}; let next := s{index + 1}; let i := i{index}; "
+        bindings += f"let i_next := {lookahead}; "
+        return ["(" + bindings + " ∧ ".join(conditions) + ")"]
+    return []
+
+
+def _trace_submission(contract, word, inspected, candidate, depth, finder):
+    if not isinstance(candidate, dict) or candidate.keys() != {"edge", "trace"}:
+        raise ValueError("candidate must supply edge and trace")
+    trace = candidate["trace"]
+    if (
+        not isinstance(trace, list)
+        or not 2 <= len(trace) <= depth + 1
+        or type(candidate["edge"]) is not int
+        or candidate["edge"] != len(trace)
+    ):
+        raise ValueError("candidate must end at a post-reset edge within depth")
+    lean = contract.lean
+    ports = lean["inputs"]
+    output_types = {p["name"]: p["width"] for p in lean["outputs"]}
+    state_width = word["state"]["width"]
+    checks = []
+    bindings = []
+    for index, row in enumerate(trace):
+        if (
+            not isinstance(row, dict)
+            or row.keys()
+            not in (
+                _TRACE_FIELDS,
+                _TRACE_FIELDS | {"observations", "observation_inputs"},
+            )
+            or type(row["edge"]) is not int
+            or row["edge"] != index + 1
+        ):
+            raise ValueError("invalid candidate trace step")
+        incoming = _input_literal(row["inputs"], ports)
+        start = _bit_literal(row["state"], state_width)
+        end = _bit_literal(row["next_state"], state_width)
+        if (
+            not isinstance(row["outputs"], dict)
+            or row["outputs"].keys() != output_types.keys()
+        ):
+            raise ValueError("outputs must supply each WordModel output port")
+        for name, value in row["outputs"].items():
+            _bit_literal(value, output_types[name])
+        before = _ghost_literal(contract, row["ghost_before"])
+        after = _ghost_literal(contract, row["ghost_after"])
+        if index == 0:
+            bindings.extend(
+                [
+                    f"let s0 := Model.initialState {start}; ",
+                    f"let g0 : {contract.ghost_type} := {before}; ",
+                ]
+            )
+        bindings.extend(
+            [
+                f"let i{index} := {incoming}; ",
+                f"let s{index + 1} := (Model.step s{index} i{index}).1; ",
+                f"let g{index + 1} : {contract.ghost_type} := "
+                + contract.inline("ghostStep", f"s{index}", f"i{index}", f"g{index}")
+                + "; ",
+            ]
+        )
+        checks.extend(
+            [
+                f"s{index}.regs = {start}",
+                f"s{index + 1}.regs = {end}",
+                f"g{index} = {before}",
+                f"g{index + 1} = {after}",
+            ]
+        )
+        if "observation_inputs" in row and index + 1 < len(trace):
+            if row["observation_inputs"] != trace[index + 1]["inputs"]:
+                raise ValueError(
+                    "candidate lookahead disagrees with the next edge inputs"
+                )
+        checks.extend(_trace_observations(row, index, word, inspected))
+        if index == 0:
+            checks += [
+                "(let i := i0; " + contract.reset + ")",
+                f"g1 = {contract.ghost_init}",
+            ]
+        else:
+            checks += [
+                contract.inline(
+                    "stepAssumptions", f"s{index}", f"i{index}", f"g{index}"
+                )
+            ]
+            # Invariants may fail before an observable failure; only check safety here.
+            if index + 1 < len(trace):
+                checks += [
+                    contract.inline("safety", f"s{index}", f"i{index}", f"g{index}")
+                ]
+        checks.extend(_trace_dequeue(contract, row, index, output_types))
+
+    last = len(trace) - 1
+    safety = contract.inline("safety", f"s{last}", f"i{last}", f"g{last}")
+    # U04 proves the negation of the final statement. A false Boolean here
+    # would mean the prefix was invalid or the final edge still satisfied safety.
+    prefix = " && ".join(f"decide ({check})" for check in checks)
+    statement = "".join(bindings) + f"({prefix} && !decide {safety}) = false"
+    return dict(
+        initial_scope="init",
+        sampling="after_edge",
+        assumptions="True",
+        statement=statement,
+        candidate_finder=finder,
+        witness=[{key: row[key] for key in sorted(_STEP_FIELDS)} for row in trace],
+    )
+
+
+def _trace_dequeue(contract, row, index, ports):
+    def check(value, condition, actual):
+        if value is None:
+            return f"¬ ({condition})"
+        return f"({condition} ∧ {actual} = {_bit_literal(value, ports['deq_data'])})"
+
+    expected, actual = row["expected_deq_data"], row["actual_deq_data"]
+    if index == 0:
+        if expected is not None or actual is not None:
+            raise ValueError("the reset edge has no dequeue observation")
+        return []
+    count = contract.projections["ref_count"].replace("g", f"g{index}", 1)
+    head = contract.projections["ref_slot0"].replace("g", f"g{index}", 1)
+    fields = {p["name"]: p["lean_field"] for p in contract.lean["outputs"]}
+    out = f"(Model.step s{index} i{index}).2.outputs"
+    return [
+        check(expected, f"{count} ≠ 0", head),
+        check(
+            actual, f"{out}.{fields['deq_valid']} = 1#1", f"{out}.{fields['deq_data']}"
+        ),
+    ]
+
+
+def _audit_candidate(
+    uclean,
+    model,
+    contract,
+    word,
+    inspected,
+    candidate,
+    finder,
+    result,
+    artifact_dir,
+    saved_record,
+):
+    try:
+        candidate = deepcopy(candidate)
+        request = _trace_submission(
+            contract, word, inspected, candidate, result["depth"], finder
+        )
+        candidate_json = json.dumps(candidate, sort_keys=True, allow_nan=False)
+        digest = hashlib.sha256(candidate_json.encode()).hexdigest()
+        # Bind even fields that are free in the model (e.g. unused lookahead) to the receipt.
+        request["statement"] = (
+            f"/- candidate sha256: {digest} -/ " + request["statement"]
+        )
+    except (ValueError, TypeError, KeyError) as error:
+        _audit_failure(result, error)
+        return
+    _run_audit(uclean, model, request, result, artifact_dir, saved_record=saved_record)
+    if result["verdict"] == "COUNTEREXAMPLE":
+        result.update(
+            initial_scope="init",
+            counterexample=candidate,
+            replay_eligible=True,
+            reachability_scope="reset_reachable_trace",
+            checked_post_reset_depth=candidate["edge"] - 1,
+            reason=None,
+        )
+
+
+def _audit_obligation_candidate(
+    uclean,
+    model,
+    contract,
+    word,
+    inspected,
+    name,
+    candidate,
+    finder,
+    evidence,
+    artifact_dir,
+):
+    try:
+        candidate = deepcopy(candidate)
+        if not isinstance(candidate, dict) or candidate.keys() != _STEP_FIELDS | {
+            "ghost_before",
+            "ghost_after",
+            "observations",
+            "observation_inputs",
+        }:
+            raise ValueError("expected a P06 obligation countermodel")
+        ports = contract.lean["inputs"]
+        lookahead = _input_literal(candidate["observation_inputs"], ports)
+        before = _ghost_literal(contract, candidate["ghost_before"])
+        after = _ghost_literal(contract, candidate["ghost_after"])
+        bindings = (
+            f"let s0 := s; let i0 := i; let s1 := next; "
+            f"let g0 : {contract.ghost_type} := {before}; "
+        )
+        checks = _trace_observations(candidate, 0, word, inspected)
+        if name == "init":
+            checks += [
+                contract.reset,
+                f"{contract.ghost_init} = {after}",
+            ]
+            conclusion = contract.inline("invariants", "s1", lookahead, after)
+        else:
+            checks.extend(
+                [
+                    contract.inline("stepAssumptions", "s0", "i0", "g0"),
+                    contract.inline("invariants", "s0", "i0", "g0"),
+                    contract.inline("ghostStep", "s0", "i0", "g0") + f" = {after}",
+                ]
+            )
+            conclusion = (
+                contract.inline("invariants", "s1", lookahead, after)
+                if name == "preservation"
+                else contract.inline("safety", "s0", "i0", "g0")
+            )
+        prefix = " && ".join(
+            f"decide ({check})" for check in [*checks, f"¬ {conclusion}"]
+        )
+        request = dict(
+            initial_scope="init" if name == "init" else "all",
+            sampling="after_edge",
+            assumptions="True",
+            statement=bindings + f"({prefix}) = false",
+            candidate_finder=finder,
+            witness=[{key: candidate[key] for key in sorted(_STEP_FIELDS)}],
+        )
+    except (ValueError, KeyError, TypeError) as error:
+        _audit_failure(evidence, error)
+        return
+    _run_audit(uclean, model, request, evidence, artifact_dir)
+    if evidence["verdict"] == "COUNTEREXAMPLE":
+        evidence.update(verdict="CTI", witness=candidate, reason=None)
+
+
+def _smt_inventory(word, inspected, names):
+    signals = word["signals"]
+    state = {}
+    for name in names:
+        signal = signals[name]
+        if signal["kind"] == "internal":
+            alias = inspected["signals"]["words"][name].get("driver", {}).get("op", {})
+            signal = signals.get(alias.get("ref"), signal)
+        if signal["kind"] in ("register", "memory"):
+            state[name] = signal
+    inputs = {
+        name: s
+        for name, s in signals.items()
+        if s["kind"] == "input" and s["smt"]["field"] is not None
+    }
+    outputs = {name: s for name, s in signals.items() if s["kind"] == "output"}
+    return state, inputs, outputs
+
+
+def _smt_packed(z3, fields, values, width):
+    layout = sorted((s["smt"]["field"]["lsb"], name) for name, s in fields.items())
+    size = 0
+    words = []
+    for lsb, name in layout:
+        if lsb != size:
+            raise ValueError(
+                "word correspondence must cover each packed bit exactly once"
+            )
+        words.append(values[name])
+        size += values[name].size()
+    if size != width:
+        raise ValueError("word correspondence does not cover the packed layout")
+    return words[0] if len(words) == 1 else z3.Concat(*reversed(words))
+
+
+def _smt_relations(z3, word, inventory, current, following, incoming):
+    state, inputs, outputs = inventory
+    state_width, input_width = word["state"]["width"], word["inputs"]["width"]
+    bindings = {
+        name: z3.FreshConst(z3.BitVecSort(width))
+        for name, width in (("s", state_width), ("q", state_width), ("i", input_width))
+    }
+    substitutions = [
+        (bindings["s"], _smt_packed(z3, state, current, state_width)),
+        (bindings["q"], _smt_packed(z3, state, following, state_width)),
+        (bindings["i"], _smt_packed(z3, inputs, incoming, input_width)),
+    ]
+    checks = [word["smt2"], "(assert (init s))", "(assert (trans s i q))"]
+    for index, (name, signal) in enumerate(sorted(outputs.items())):
+        key = f"out{index}"
+        bindings[key] = z3.FreshConst(z3.BitVecSort(signal["width"]))
+        observation = word["signals"][name]["smt"]["observation"]
+        checks.append(f"(assert (= {key} ({observation} s i)))")
+    parsed = list(z3.parse_smt2_string("\n".join(checks), decls=bindings))
+    expressions = [*parsed[:2], *(e.arg(1) for e in parsed[2:])]
+    return [z3.substitute(expr, *substitutions) for expr in expressions]
+
+
+def _frontend_equivalence(uclean, ir, primary, peer):
+    """Compare arbitrary related pre/post states and named ports in U03 QF_BV."""
+    import z3
+
+    models = {}
+    evidence = dict(
+        verdict="UNKNOWN",
+        step_agreement=False,
+        models=models,
+        method="word_smt_z3",
+        reason=None,
+    )
+    try:
+        names = sorted(ir["signals"])
+        inventories = []
+        exports = []
+        for model, metadata, word, inspected in (primary, peer):
+            inventory = _smt_inventory(word, inspected, names)
+            exported = _require_success(
+                uclean.export_word_smt(model, target_signals=sorted(inventory[2]))
+            )
+            frontend = exported["frontend"]
+            if frontend != word["frontend"] or exported["top"] != metadata["top"]:
+                raise ValueError("WordModel identity disagrees with Picker metadata")
+            models[frontend] = dict(
+                top=exported["top"],
+                model_fingerprint=metadata["build_fingerprint"],
+                source_sha256=metadata["snapshot"]["sha256"],
+                word_smt_sha256=hashlib.sha256(exported["smt2"].encode()).hexdigest(),
+            )
+            inventories.append(inventory)
+            exports.append(exported)
+        if (
+            set(models) != {"native_firrtl", "native_rtlil"}
+            or exports[0]["top"] != exports[1]["top"]
+        ):
+            raise ValueError(
+                "expected paired native FIRRTL and RTLIL models of the same top"
+            )
+
+        def types(inventory):
+            return [
+                {name: property_ir.value_type(s) for name, s in group.items()}
+                for group in inventory
+            ]
+
+        if types(inventories[0]) != types(inventories[1]):
+            raise ValueError(
+                "named state, input or output types differ across frontends"
+            )
+
+        def fresh(fields):
+            return {
+                name: z3.FreshConst(z3.BitVecSort(s["width"]))
+                for name, s in fields.items()
+            }
+
+        state, inputs, _ = inventories[0]
+        current, following, incoming = fresh(state), fresh(state), fresh(inputs)
+        left, right = [
+            _smt_relations(z3, word, inventory, current, following, incoming)
+            for word, inventory in zip(exports, inventories)
+        ]
+        solver = z3.Solver()
+        status = solver.check(z3.Or(*(a != b for a, b in zip(left, right))))
+        if status == z3.unsat:
+            evidence.update(verdict="PROVED", step_agreement=True)
+        else:
+            evidence["reason"] = (
+                "native WordModels disagree"
+                if status == z3.sat
+                else solver.reason_unknown()
+            )
+    except (OSError, RuntimeError, ValueError, KeyError, z3.Z3Exception) as error:
+        evidence["reason"] = str(error)
+    return evidence
+
+
+def _induction_context(uclean, package, prop, depth):
+    if type(depth) is not int or depth < 0:
+        raise ValueError("expected nonnegative post-reset depth")
+    if isinstance(prop, str):
+        serialized, ir = prop, property_ir.from_json(prop)
+    else:
+        serialized, ir = property_ir.to_json(prop), prop
+    model, metadata = _package_model(package)
+    fingerprint = metadata["build_fingerprint"]
+    if (
+        not isinstance(fingerprint, str)
+        or len(fingerprint) != 64
+        or any(char not in "0123456789abcdef" for char in fingerprint)
+    ):
+        raise ValueError("expected a Picker SHA-256 build fingerprint")
+    word, inspected = _lean_metadata(uclean, model, ir)
+    contract = _InductionContract(ir, word, inspected)
+    result = _induction_result()
+    result.update(
+        engine="lean",
+        depth=depth,
+        checked_post_reset_depth=0,
+        default_sampling=ir["default_sampling"],
+        initial_scope="all",
+        reset_cycles=1,
+        model_fingerprint=fingerprint,
+        property_digest=hashlib.sha256(serialized.encode()).hexdigest(),
+        obligations={},
+        counterexample=None,
+        reachability=None,
+        reachability_scope="post_reset_arbitrary_cycle",
+        frontend=word["frontend"],
+        frontend_equivalence=None,
+    )
+    return ir, model, metadata, word, inspected, contract, result
+
+
+def verify_induction_candidate(
+    package,
+    prop,
+    candidate,
+    *,
+    depth,
+    candidate_finder="external",
+    artifact_dir=None,
+    saved_audit_record=None,
+):
+    """Kernel-check a P06 counterexample without rerunning induction.
+
+    The candidate has ``edge`` and ``trace`` keys; its outputs are sampled
+    after the edge as in P06. With a saved receipt, reconstruct the submission
+    from the supplied evidence and verify it against that receipt cold.
+    """
+    import uclean
+
+    _, model, _, word, inspected, contract, result = _induction_context(
+        uclean, package, prop, depth
+    )
+    _audit_candidate(
+        uclean,
+        model,
+        contract,
+        word,
+        inspected,
+        candidate,
+        candidate_finder,
+        result,
+        artifact_dir,
+        saved_audit_record,
+    )
+    return result
+
+
+def prove_induction(
+    package,
+    prop,
+    *,
+    depth=1,
+    artifact_dir=None,
+    equivalent_package=None,
+    candidate=None,
+    candidate_finder="external",
+    saved_audit_record=None,
+    obligation_candidates=None,
+):
+    """Cold-audit the three obligations and unbounded post-reset safety theorem.
+
+    ``prop`` is a Property IR v1 dict or serialized JSON. ``depth`` bounds
+    supplied counterexample evidence, excluding the reset edge. Without a
+    candidate this engine attempts only induction. An ``equivalent_package``
+    requests an independent U03 step comparison with the other native frontend.
+    ``artifact_dir`` retains the U04 submissions and receipts for cold replay.
+    ``obligation_candidates`` maps obligation names to P06 witnesses; only
+    kernel-checked countermodels are reported as non-replayable CTIs.
+    """
+    import uclean
+
+    ir, model, metadata, word, inspected, contract, result = _induction_context(
+        uclean, package, prop, depth
+    )
+    for name in ("init", "preservation", "safety"):
+        obligation = result["obligations"][name] = _induction_result()
+        obligation.update(
+            initial_scope="all",
+            property_digest=result["property_digest"],
+            model_fingerprint=result["model_fingerprint"],
+        )
+        _run_audit(uclean, model, contract.obligation(name), obligation, artifact_dir)
+        if obligation["verdict"] == "UNKNOWN" and name in (obligation_candidates or {}):
+            _audit_obligation_candidate(
+                uclean,
+                model,
+                contract,
+                word,
+                inspected,
+                name,
+                obligation_candidates[name],
+                candidate_finder,
+                obligation,
+                artifact_dir,
+            )
+    failed = [
+        name
+        for name, row in result["obligations"].items()
+        if row["verdict"] != "PROVED"
+    ]
+    if failed:
+        result["reason"] = "unaudited obligations: " + ", ".join(failed)
+        result["reachability"] = dict(
+            verdict="UNKNOWN",
+            post_reset_depth_limit=depth,
+            reason="no reset-reachable candidate supplied",
+        )
+    else:
+        _run_audit(uclean, model, contract.universal(), result, artifact_dir)
+    if candidate is not None and result["verdict"] == "UNKNOWN":
+        _audit_candidate(
+            uclean,
+            model,
+            contract,
+            word,
+            inspected,
+            candidate,
+            candidate_finder,
+            result,
+            artifact_dir,
+            saved_audit_record,
+        )
+        result["reachability"] = dict(
+            verdict=result["verdict"],
+            post_reset_depth_limit=depth,
+            reason=result["reason"],
+        )
+    if equivalent_package is not None:
+        peer_model, peer_metadata = _package_model(equivalent_package)
+        peer_word, peer_inspected = _lean_metadata(uclean, peer_model, ir)
+        evidence = _frontend_equivalence(
+            uclean,
+            ir,
+            (model, metadata, word, inspected),
+            (peer_model, peer_metadata, peer_word, peer_inspected),
+        )
+        result["frontend_equivalence"] = evidence
+        if result["audit_record"] and word["frontend"] in evidence["models"]:
+            evidence["models"][word["frontend"]]["model_sha256"] = result[
+                "audit_record"
+            ]["bindings"]["model_sha256"]
+    return result
