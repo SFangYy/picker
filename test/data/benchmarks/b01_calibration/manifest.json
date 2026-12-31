@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "fixture_version": 1,
+  "calibration_only": true,
+  "excluded_from_blind_test": true,
+  "sources": {
+    "grant_arbiter.sv": "4ba00fe29eb53d9494c600f4af8d66c04ed214e8882054dcd99f615363b0b6bc",
+    "sq_calibration_mini.sv": "e844cec968004998c3c5fef0149c77a50add383f277e186ed098b6f5e2ecccd1"
+  },
+  "archives": {
+    "b01.sq.xiangshan": {
+      "version_kind": "external_target",
+      "project": "XiangShan",
+      "source_commit": "e716c7658",
+      "top_module": "LsqEnqCtrl",
+      "rtl_sha256": null,
+      "port_list_scope": "ports and internal signals used by CK-SQ-START-ACCUM",
+      "port_list": [
+        "clock", "reset", "sqTailPtr_first_flag", "sqTailPtr_second_flag", "sqTailPtr_value",
+        "io_fromRename_req[0..6].valid", "io_fromRename_req[0..6].bits_fuType",
+        "io_fromRename_respStartPtr[1..7].sqIdx_first_flag",
+        "io_fromRename_respStartPtr[1..7].sqIdx_second_flag",
+        "io_fromRename_respStartPtr[1..7].sqIdx_value"
+      ],
+      "checkpoint": "CK-SQ-START-ACCUM",
+      "assertion_count": 49,
+      "assertions_provenance": "example/FormalLsqEnqCtrl/README.md and compare.py document seven guarded assertions per response slot 1 through 7, loaded from original_test_sq_start_ptr.py with its original port bindings.",
+      "original_49_assertions_status": "external_unavailable_in_repo",
+      "verified_external_assertions_sha256": null
+    },
+    "b01.sq.mini": {
+      "version_kind": "standalone_independent_reference",
+      "benchmark_id": "b01.sq.mini",
+      "assertion_count": 49,
+      "assertions_provenance": "Independent B01 StoreFlow count guards; see benchmark_calibration.py."
+    }
+  },
+  "benchmarks": {
+    "b01.grant": {
+      "source": "grant_arbiter.sv",
+      "top_module": "Grant",
+      "clock": "clk",
+      "variants": {"good": [], "fault": ["BROKEN_GRANT"]},
+      "params": {},
+      "reset": {"signal": "rst", "kind": "synchronous", "edge": 1, "asserted": 1, "after": 0, "pre_reset_state": "unconstrained"},
+      "sampling_phase": {"request": "before_edge", "grant": "after_edge"},
+      "cycle_window": {"first": 2, "last": 4},
+      "predicate_scope": {
+        "lsb_priority": "grant == (request & (~request + 1))",
+        "grant_requires_request": "(grant & ~request) == 0",
+        "one_hot_nonzero": "request != 0 implies exactly one bit in grant"
+      }
+    },
+    "b01.sq.mini": {
+      "source": "sq_calibration_mini.sv",
+      "top_module": "sq_calibration_mini",
+      "clock": "clock",
+      "variants": {"good": [], "fault": ["BROKEN_SQ_SLOT4"]},
+      "params": {},
+      "reset": {"signal": "reset", "kind": "synchronous", "edge": 1, "asserted": 1, "after": 0, "pre_reset_state": "unconstrained"},
+      "sampling_phase": {"sqTailPtr_*": "before_edge", "io_fromRename_req[0..6]": "before_edge", "io_fromRename_respStartPtr[1..7]": "before_edge"},
+      "cycle_window": {"first": 2, "last": 4},
+      "predicate_scope": {
+        "slots": [1, 2, 3, 4, 5, 6, 7],
+        "store_flow": "valid && fuType[17]",
+        "accumulation": "response[slot] == (tail + count(StoreFlow in requests[0:slot])) % 256",
+        "pointer_encoding": "{first_flag, second_flag, value[5:0]}"
+      }
+    }
+  }
+}
