@@ -1,0 +1,488 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Picker Property IR v1",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "default_sampling": {
+      "enum": [
+        "before_edge",
+        "after_edge",
+        "next_before_edge"
+      ]
+    },
+    "signals": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "minLength": 1
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/signal"
+      }
+    },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/node"
+      }
+    },
+    "ghost_state": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ghost"
+      }
+    },
+    "ghost_update": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/id"
+      }
+    },
+    "assertions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/judgment"
+      }
+    },
+    "covers": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/judgment"
+      }
+    },
+    "assumes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/judgment"
+      }
+    },
+    "invariants": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/judgment"
+      }
+    },
+    "obligations": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/obligation"
+      }
+    }
+  },
+  "required": [
+    "schema_version",
+    "default_sampling",
+    "signals",
+    "nodes",
+    "ghost_state",
+    "ghost_update",
+    "assertions",
+    "covers",
+    "assumes",
+    "invariants",
+    "obligations"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "id": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "location": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "col": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "snippet": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "line",
+        "col",
+        "snippet"
+      ],
+      "additionalProperties": false
+    },
+    "signal": {
+      "type": "object",
+      "properties": {
+        "width": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "signed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "width",
+        "signed"
+      ],
+      "additionalProperties": false
+    },
+    "ghost": {
+      "type": "object",
+      "properties": {
+        "width": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "signed": {
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "reset_value": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "width",
+        "signed",
+        "name"
+      ],
+      "additionalProperties": false
+    },
+    "judgment": {
+      "type": "object",
+      "properties": {
+        "root": {
+          "$ref": "#/$defs/id"
+        },
+        "source_loc": {
+          "$ref": "#/$defs/location"
+        },
+        "slot": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "root",
+        "source_loc"
+      ],
+      "additionalProperties": false
+    },
+    "obligation": {
+      "type": "object",
+      "properties": {
+        "root": {
+          "$ref": "#/$defs/id"
+        },
+        "source_loc": {
+          "$ref": "#/$defs/location"
+        },
+        "slot": {
+          "type": "integer"
+        },
+        "kind": {
+          "enum": [
+            "init",
+            "preservation",
+            "safety",
+            "reachability"
+          ]
+        }
+      },
+      "required": [
+        "root",
+        "source_loc",
+        "kind"
+      ],
+      "additionalProperties": false
+    },
+    "node": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "enum": [
+                "signal"
+              ]
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/id"
+              },
+              "minItems": 0,
+              "maxItems": 0
+            },
+            "width": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "signed": {
+              "type": "boolean"
+            },
+            "source_loc": {
+              "$ref": "#/$defs/location"
+            },
+            "slot": {
+              "type": "integer"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "phase": {
+              "enum": [
+                "before_edge",
+                "after_edge",
+                "next_before_edge"
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "args",
+            "width",
+            "signed",
+            "source_loc",
+            "name",
+            "phase"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "enum": [
+                "ghost"
+              ]
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/id"
+              },
+              "minItems": 0,
+              "maxItems": 0
+            },
+            "width": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "signed": {
+              "type": "boolean"
+            },
+            "source_loc": {
+              "$ref": "#/$defs/location"
+            },
+            "slot": {
+              "type": "integer"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "op",
+            "args",
+            "width",
+            "signed",
+            "source_loc",
+            "name"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "enum": [
+                "const"
+              ]
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/id"
+              },
+              "minItems": 0,
+              "maxItems": 0
+            },
+            "width": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "signed": {
+              "type": "boolean"
+            },
+            "source_loc": {
+              "$ref": "#/$defs/location"
+            },
+            "slot": {
+              "type": "integer"
+            },
+            "value": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "op",
+            "args",
+            "width",
+            "signed",
+            "source_loc",
+            "value"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "enum": [
+                "invert",
+                "neg",
+                "not",
+                "wrap"
+              ]
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/id"
+              },
+              "minItems": 1,
+              "maxItems": 1
+            },
+            "width": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "signed": {
+              "type": "boolean"
+            },
+            "source_loc": {
+              "$ref": "#/$defs/location"
+            },
+            "slot": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "op",
+            "args",
+            "width",
+            "signed",
+            "source_loc"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "enum": [
+                "and",
+                "or",
+                "ne",
+                "lt",
+                "le",
+                "gt",
+                "ge",
+                "sub",
+                "mul",
+                "band",
+                "bor",
+                "xor",
+                "shl",
+                "shr",
+                "eq",
+                "add"
+              ]
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/id"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "width": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "signed": {
+              "type": "boolean"
+            },
+            "source_loc": {
+              "$ref": "#/$defs/location"
+            },
+            "slot": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "op",
+            "args",
+            "width",
+            "signed",
+            "source_loc"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "enum": [
+                "mux"
+              ]
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/id"
+              },
+              "minItems": 3,
+              "maxItems": 3
+            },
+            "width": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "signed": {
+              "type": "boolean"
+            },
+            "source_loc": {
+              "$ref": "#/$defs/location"
+            },
+            "slot": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "op",
+            "args",
+            "width",
+            "signed",
+            "source_loc"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}
