@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "import_validation_only": true,
+  "totals": {"checkpoints": 1, "instances": 1, "expanded_targets": 1},
+  "entries": [
+    {
+      "id": "route-binding",
+      "reset_cycles": 1,
+      "binding": {
+        "checkpoint": "dispatch.route",
+        "instance": "dispatch_mini",
+        "expanded_target": "assert_0",
+        "rtl_sha256": "8199229195c8bdd053cd977a1ef3cc0d46dfd729d6c104f38a48f41ba648a977",
+        "property_ir_sha256": "83026a297adf1650cc40d462138aea6fdb151f00d46a59e0144f79d06f4b149e"
+      },
+      "historical_verdict": "PROVED"
+    },
+    {"id": "private-target", "reset_cycles": 1},
+    {"id": "edited-proof", "binding_ref": "route-binding", "reset_cycles": 1, "manual_intervention": true},
+    {"id": "no-reset", "binding_ref": "route-binding", "reset_cycles": 0},
+    {"id": "cached-run", "binding_ref": "route-binding", "reset_cycles": 1, "cached_artifact": true},
+    {"id": "recorded-timing", "binding_ref": "route-binding", "reset_cycles": 1, "historical_elapsed_ms": 8}
+  ]
+}

@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "targets": [
+    {
+      "checkpoint": "dispatch.route",
+      "property_ir_sha256": "83026a297adf1650cc40d462138aea6fdb151f00d46a59e0144f79d06f4b149e",
+      "instance": "dispatch_mini",
+      "module": "Dispatch",
+      "rtl": {"path": "dispatch_mini.sv", "sha256": "8199229195c8bdd053cd977a1ef3cc0d46dfd729d6c104f38a48f41ba648a977"},
+      "availability": "bundled_minimal_runnable",
+      "sampling_phase": "before_edge",
+      "execution": {"mode": "step", "depth": 1, "initial_scope": "all", "reset_cycles": 1, "assumptions": "Active-high synchronous reset prefix; all handshake inputs unconstrained."},
+      "tool_versions": {"picker": "2.0.0-formal-61f616b-2026-12-31-dirty", "yosys": "0.72+113 (9e486d9dc)", "uclean": "0.2.0+gd58c0ec5ddf5.dirty", "z3": "4.15.4.0"},
+      "limits": {"timeout_ms": 15000, "max_memory_mb": 1024, "threads": 1},
+      "cutpoints": [
+        {"phase": "before_edge", "signal": "uop_valid", "width": 1},
+        {"phase": "before_edge", "signal": "is_mem", "width": 1},
+        {"phase": "before_edge", "signal": "alu_ready", "width": 1},
+        {"phase": "before_edge", "signal": "mem_ready", "width": 1},
+        {"phase": "before_edge", "signal": "fire", "width": 1}
+      ],
+      "property": "def route(dut):\n    if dut.is_mem:\n        ready = dut.mem_ready\n    else:\n        ready = dut.alu_ready\n    assert dut.fire == (dut.uop_valid & ready)\n",
+      "fault": {"replace": "(mem_valid & mem_ready)", "with": "(mem_valid & alu_ready)"}
+    },
+    {
+      "checkpoint": "dispatch.issue_count",
+      "property_ir_sha256": "4cef59fcc4ab4bd22ecc56646a161eab59c1737531e9d5a6750b2287f146fc31",
+      "instance": "dispatch_mini",
+      "module": "Dispatch",
+      "rtl": {"path": "dispatch_mini.sv", "sha256": "8199229195c8bdd053cd977a1ef3cc0d46dfd729d6c104f38a48f41ba648a977"},
+      "availability": "bundled_minimal_runnable",
+      "sampling_phase": "after_edge",
+      "execution": {"mode": "bmc", "depth": 9, "initial_scope": "all", "reset_cycles": 1, "assumptions": "Active-high synchronous reset prefix; subsequent reset and handshake inputs unconstrained; 9 checked cycles include 3-bit rollover."},
+      "tool_versions": {"picker": "2.0.0-formal-61f616b-2026-12-31-dirty", "yosys": "0.72+113 (9e486d9dc)", "uclean": "0.2.0+gd58c0ec5ddf5.dirty", "z3": "4.15.4.0"},
+      "limits": {"timeout_ms": 15000, "max_memory_mb": 1024, "threads": 1},
+      "cutpoints": [
+        {"phase": "before_edge", "signal": "reset", "width": 1},
+        {"phase": "before_edge", "signal": "fire", "width": 1},
+        {"phase": "before_edge", "signal": "issue_count", "width": 3},
+        {"phase": "after_edge", "signal": "issue_count", "width": 3}
+      ],
+      "property": "def issue_count(dut):\n    expected = before(dut.issue_count)\n    if before(dut.reset):\n        expected = 0\n    elif before(dut.fire):\n        expected = expected + 1\n    assert dut.issue_count == expected\n",
+      "fault": {"replace": "else if (fire)", "with": "else if (uop_valid)"}
+    },
+    {
+      "checkpoint": "rename.bypass",
+      "property_ir_sha256": "a50aaf2c48f13aa2842620789dfdca7b5f3e7d256532e7f0960386fc315b876e",
+      "instance": "rename_mini",
+      "module": "Rename",
+      "rtl": {"path": "rename_mini.sv", "sha256": "990d5176388d2e8546155fd7231b3048702598ed81e52b125329e8b8098f86bf"},
+      "availability": "bundled_minimal_runnable",
+      "sampling_phase": "before_edge",
+      "execution": {"mode": "step", "depth": 1, "initial_scope": "all", "reset_cycles": 1, "assumptions": "Active-high synchronous reset prefix; RAT lookup result and lane inputs unconstrained; logical register zero has no destination."},
+      "tool_versions": {"picker": "2.0.0-formal-61f616b-2026-12-31-dirty", "yosys": "0.72+113 (9e486d9dc)", "uclean": "0.2.0+gd58c0ec5ddf5.dirty", "z3": "4.15.4.0"},
+      "limits": {"timeout_ms": 15000, "max_memory_mb": 1024, "threads": 1},
+      "cutpoints": [
+        {"phase": "before_edge", "signal": "older_valid", "width": 1},
+        {"phase": "before_edge", "signal": "older_ldst", "width": 2},
+        {"phase": "before_edge", "signal": "older_pdst", "width": 4},
+        {"phase": "before_edge", "signal": "younger_lsrc", "width": 2},
+        {"phase": "before_edge", "signal": "rat_psrc", "width": 4},
+        {"phase": "before_edge", "signal": "younger_psrc", "width": 4}
+      ],
+      "property": "def bypass(dut):\n    expected = dut.rat_psrc\n    if dut.older_valid and dut.younger_lsrc != 0 and dut.younger_lsrc == dut.older_ldst:\n        expected = dut.older_pdst\n    assert dut.younger_psrc == expected\n",
+      "fault": {"replace": "raw ? older_pdst : rat_psrc", "with": "raw ? rat_psrc : older_pdst"}
+    },
+    {
+      "checkpoint": "rename.freelist_head",
+      "property_ir_sha256": "d66271e365eeb0838ff62e4157a433819af89fc38213798620396be6a692dcc9",
+      "instance": "rename_mini",
+      "module": "Rename",
+      "rtl": {"path": "rename_mini.sv", "sha256": "990d5176388d2e8546155fd7231b3048702598ed81e52b125329e8b8098f86bf"},
+      "availability": "bundled_minimal_runnable",
+      "sampling_phase": "after_edge",
+      "execution": {"mode": "bmc", "depth": 9, "initial_scope": "all", "reset_cycles": 1, "assumptions": "Active-high synchronous reset prefix; subsequent reset, allocation and flush inputs unconstrained; 9 checked cycles include 3-bit rollover."},
+      "tool_versions": {"picker": "2.0.0-formal-61f616b-2026-12-31-dirty", "yosys": "0.72+113 (9e486d9dc)", "uclean": "0.2.0+gd58c0ec5ddf5.dirty", "z3": "4.15.4.0"},
+      "limits": {"timeout_ms": 15000, "max_memory_mb": 1024, "threads": 1},
+      "cutpoints": [
+        {"phase": "before_edge", "signal": "reset", "width": 1},
+        {"phase": "before_edge", "signal": "older_valid", "width": 1},
+        {"phase": "before_edge", "signal": "older_ldst", "width": 2},
+        {"phase": "before_edge", "signal": "group_ready", "width": 1},
+        {"phase": "before_edge", "signal": "freelist_empty", "width": 1},
+        {"phase": "before_edge", "signal": "flush", "width": 1},
+        {"phase": "before_edge", "signal": "freelist_head", "width": 3},
+        {"phase": "after_edge", "signal": "freelist_head", "width": 3}
+      ],
+      "property": "def freelist_head(dut):\n    expected = before(dut.freelist_head)\n    if before(dut.reset):\n        expected = 0\n    elif not (before(dut.flush) or before(dut.freelist_empty)):\n        if before(dut.group_ready) and before(dut.older_valid) and before(dut.older_ldst) != 0:\n            expected = expected + 1\n    assert dut.freelist_head == expected\n",
+      "fault": {"replace": " && !flush", "with": ""}
+    }
+  ]
+}

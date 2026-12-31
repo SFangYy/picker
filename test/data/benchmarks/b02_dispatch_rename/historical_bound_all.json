@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "import_validation_only": true,
+  "totals": {"checkpoints": 4, "instances": 2, "expanded_targets": 4},
+  "entries": [
+    {
+      "id": "dispatch-route",
+      "reset_cycles": 1,
+      "binding": {
+        "checkpoint": "dispatch.route",
+        "instance": "dispatch_mini",
+        "expanded_target": "assert_0",
+        "rtl_sha256": "8199229195c8bdd053cd977a1ef3cc0d46dfd729d6c104f38a48f41ba648a977",
+        "property_ir_sha256": "83026a297adf1650cc40d462138aea6fdb151f00d46a59e0144f79d06f4b149e"
+      }
+    },
+    {
+      "id": "dispatch-issue-count",
+      "reset_cycles": 1,
+      "binding": {
+        "checkpoint": "dispatch.issue_count",
+        "instance": "dispatch_mini",
+        "expanded_target": "assert_0",
+        "rtl_sha256": "8199229195c8bdd053cd977a1ef3cc0d46dfd729d6c104f38a48f41ba648a977",
+        "property_ir_sha256": "4cef59fcc4ab4bd22ecc56646a161eab59c1737531e9d5a6750b2287f146fc31"
+      }
+    },
+    {
+      "id": "rename-bypass",
+      "reset_cycles": 1,
+      "binding": {
+        "checkpoint": "rename.bypass",
+        "instance": "rename_mini",
+        "expanded_target": "assert_0",
+        "rtl_sha256": "990d5176388d2e8546155fd7231b3048702598ed81e52b125329e8b8098f86bf",
+        "property_ir_sha256": "a50aaf2c48f13aa2842620789dfdca7b5f3e7d256532e7f0960386fc315b876e"
+      }
+    },
+    {
+      "id": "rename-freelist-head",
+      "reset_cycles": 1,
+      "binding": {
+        "checkpoint": "rename.freelist_head",
+        "instance": "rename_mini",
+        "expanded_target": "assert_0",
+        "rtl_sha256": "990d5176388d2e8546155fd7231b3048702598ed81e52b125329e8b8098f86bf",
+        "property_ir_sha256": "d66271e365eeb0838ff62e4157a433819af89fc38213798620396be6a692dcc9"
+      }
+    }
+  ]
+}

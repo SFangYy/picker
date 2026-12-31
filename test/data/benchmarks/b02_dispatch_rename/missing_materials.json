@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "materials": [
+    {
+      "id": "xiangshan_dispatch_rtl",
+      "availability": "external_authorized_required",
+      "description": "Full-scale XiangShan Dispatch RTL, generated dependencies, and elaboration parameters.",
+      "authorized_acquisition": {
+        "method": "pinned_public_release_or_authorized_archive",
+        "instructions": "Obtain the exact public XiangShan release commit and configuration from the benchmark owner if available. Check out that commit and run its documented Verilog generation command (for example, make verilog where supported); record the exact command, dependency revisions, configuration, elaborated top and source digests. If the checkpoint used a non-public configuration or revision, request the matching authorized benchmark archive instead."
+      }
+    },
+    {
+      "id": "xiangshan_rename_rtl",
+      "availability": "external_authorized_required",
+      "description": "Full-scale XiangShan Rename RTL, including matching RAT and freelist sources and elaboration parameters.",
+      "authorized_acquisition": {
+        "method": "pinned_public_release_or_authorized_archive",
+        "instructions": "Obtain the exact public XiangShan release commit and configuration from the benchmark owner if available. Use that revision's documented Verilog generation command and include the matching RAT and freelist dependencies. Record the command, configuration, elaborated top and source digests. Request an authorized benchmark archive if the original revision or configuration is not public."
+      }
+    },
+    {
+      "id": "private_snapshots",
+      "availability": "external_authorized_required",
+      "description": "Private checkpoint snapshots, source maps, constraints and Property IR for the historical targets.",
+      "authorized_acquisition": {
+        "method": "owner_authorized_archive",
+        "instructions": "Request a scoped archive reference and checksums from the benchmark owner through the approved access channel. Record source, snapshot and Property IR digests and the checkpoint-to-instance mapping."
+      }
+    },
+    {
+      "id": "historical_raw_logs",
+      "availability": "external_authorized_required",
+      "description": "Historical raw logs and per-target metadata for checkpoint, instance and expansion reconciliation.",
+      "authorized_acquisition": {
+        "method": "owner_authorized_archive",
+        "instructions": "Request a scoped read-only log export or archive reference from the benchmark owner. Preserve run identifiers, tool versions, reset scope and intervention/cache flags in a sanitized import-validation-only report."
+      }
+    }
+  ]
+}
